@@ -8,4 +8,6 @@ Put this folder in `garrysmod/addons/ulx4`.
 
 ## License
 
-MIT. See [LICENSE](LICENSE). `lua/lib/tableshape.lua` and the utility modules under `lua/ulx/sh_*.lua` carry their own attributions in the license file. Some adaptation logic in `lua/ulx4/compat/legacy_ulib.lua` follows the public API behavior of ULib3 (CC BY-NC-SA 3.0), which is unavoidable when keeping ULib3 compatibility.
+MIT. See [LICENSE](LICENSE). `lua/lib/tableshape.lua`, `lua/ulx4/compat/cami_*.lua` and the utility modules under `lua/ulx/sh_*.lua` carry their own attributions in the license file.
+
+The `ULib.*` / `ulx.*` names exported by `lua/ulx4/compat/legacy_ulib.lua` reproduce ULib's documented public API so that existing ULX3 addons keep loading. The implementation is original; the permission, ban, chat and group logic it reaches is ULX4's own.
