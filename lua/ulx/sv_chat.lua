@@ -74,6 +74,27 @@ local function resolveAsayTag(ply)
 	return Color(255, 0, 0), "[举报] ", true
 end
 
+local function senderGroupTag(ply)
+	if IsValid(ply) and ply:IsPlayer() then
+		local group = groupOf(ply)
+		if group ~= "" then return group end
+	end
+	return "ADMIN"
+end
+
+function ulx.tsay(calling_ply, message)
+	local senderName = IsValid(calling_ply) and calling_ply:IsPlayer() and calling_ply:Nick() or "Console"
+	ulx.TSay(nil, "[" .. senderGroupTag(calling_ply) .. "] " .. senderName .. ": " .. tostring(message))
+end
+
+function ulx.csay(calling_ply, message)
+	if ulx4 and ulx4.chat and ulx4.chat.csay then
+		ulx4.chat.csay(nil, tostring(message), Color(255, 255, 255, 255), 5, 0.5)
+	else
+		ulx.TSay(nil, tostring(message))
+	end
+end
+
 local function hasAsayAccess(ply)
 	ensureAuthed(ply)
 	return UCL.Query(ply, ASAY_ACCESS) and true or false
@@ -151,6 +172,27 @@ local function extractAsayMessage(text)
 end
 
 hook.Add("PlayerSay", "ULX4_Asay", function(ply, text, teamChat)
+	-- admin chat shortcuts: @@ = tsay, @@@ = csay
+	if ply:IsAdmin() and type(text) == "string" then
+		if text:sub(1, 3) == "@@@" then
+			local message = string.Trim(text:sub(4))
+			if message == "" then
+				ulx.TSayError(ply, "用法: @@@ <消息>")
+			else
+				ulx.csay(ply, message)
+			end
+			return ""
+		elseif text:sub(1, 2) == "@@" then
+			local message = string.Trim(text:sub(3))
+			if message == "" then
+				ulx.TSayError(ply, "用法: @@ <消息>")
+			else
+				ulx.tsay(ply, message)
+			end
+			return ""
+		end
+	end
+
 	-- ULX3 lets sReport handle non-admin "@" messages first (opens the report UI).
 	-- Only admins fall through to asay with "@".
 	if sReport and type(sReport.OpenReportFromChat) == "function" then

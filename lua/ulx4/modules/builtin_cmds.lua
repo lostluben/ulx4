@@ -508,7 +508,7 @@ do
 		else
 			Chat.tsay(calling_ply, message)
 		end
-	end, "!asay")
+	end, "!asay", true)
 	addRest(cmd, "message", false)
 	cmd:defaultAccess(API.access.ALL)
 	cmd:help("Sends a message to online admins.")
@@ -525,7 +525,7 @@ do
 		if isPlayerValid(calling_ply) then
 			Chat.noPrefix(calling_ply, "(PM -> " .. target:Nick() .. ") " .. tostring(message))
 		end
-	end, "!psay")
+	end, "!psay", true)
 	addPlayer(cmd, false, "player")
 	addRest(cmd, "message", false)
 	cmd:defaultAccess(API.access.ALL)
@@ -534,8 +534,12 @@ end
 
 do
 	local cmd = Cmd.new("Chat", "ulx csay", function(calling_ply, message)
-		Chat.csay(nil, message, Color(255, 255, 255, 255), 5, 0.5)
-	end, "!csay")
+		if ulx.csay then
+			ulx.csay(calling_ply, message)
+		else
+			Chat.csay(nil, message, Color(255, 255, 255, 255), 5, 0.5)
+		end
+	end, "!csay", true)
 	addRest(cmd, "message", false)
 	cmd:defaultAccess(API.access.ADMIN)
 	cmd:help("Shows a message in the center of everyone's screen.")
@@ -543,9 +547,13 @@ end
 
 do
 	local cmd = Cmd.new("Chat", "ulx tsay", function(calling_ply, message)
-		local senderName = isPlayerValid(calling_ply) and calling_ply:Nick() or "Console"
-		Chat.tsay(nil, "[ADMIN] " .. senderName .. ": " .. tostring(message))
-	end, "!tsay")
+		if ulx.tsay then
+			ulx.tsay(calling_ply, message)
+		else
+			local senderName = isPlayerValid(calling_ply) and calling_ply:Nick() or "Console"
+			Chat.tsay(nil, "[ADMIN] " .. senderName .. ": " .. tostring(message))
+		end
+	end, "!tsay", true)
 	addRest(cmd, "message", false)
 	cmd:defaultAccess(API.access.ADMIN)
 	cmd:help("Sends an admin message to all players.")
