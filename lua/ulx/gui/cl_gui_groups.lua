@@ -331,6 +331,7 @@ function GUI.BuildGroupsTab(parent)
 						}
 					end
 				end
+				options[#options + 1] = { spacer = true }
 				if GUI.Accounts then
 					for i = 1, #GUI.Accounts do
 						local acc = GUI.Accounts[i]
