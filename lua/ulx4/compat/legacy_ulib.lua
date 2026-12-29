@@ -64,10 +64,10 @@ ULib.UCL_CANTARGET_LOCK = "data/ulib/can_target.txt"
 ULib.BANS_FILE = "data/ulib/bans.txt"
 
 -- Legacy ULX3 log/vote convars queried by external addons (e.g. custom_ulx_commands)
-local function ensureLegacyConVar(name, default)
-	if not (GetConVar and CreateConVar) then return end
-	if GetConVar(name) then return end
-	CreateConVar(name, default, FCVAR_ARCHIVE or 0)
+local function ensureLegacyConVar(cvarName, initialValue)
+	if type(GetConVar) ~= "function" or type(CreateConVar) ~= "function" then return end
+	if GetConVar(cvarName) ~= nil then return end
+	CreateConVar(cvarName, initialValue, FCVAR_ARCHIVE or 0)
 end
 if SERVER then
 	ensureLegacyConVar("ulx_logecho", "1")
@@ -87,70 +87,60 @@ end
 -- onto ulx4 UCL records without changing the underlying core implementation.
 local UCL_CORE = ulx.UCL
 
-local function makeAliasMeta(aliases)
+local function buildAliasMetatable(fieldMap)
 	return {
-		__index = function(self, key)
-			local real = aliases[key]
-			if real then return rawget(self, real) end
+		__index = function(record, key)
+			local underlying = fieldMap[key]
+			if underlying ~= nil then return rawget(record, underlying) end
+			return nil
 		end,
-		__newindex = function(self, key, value)
-			local real = aliases[key]
-			if real then rawset(self, real, value) else rawset(self, key, value) end
+		__newindex = function(record, key, value)
+			local underlying = fieldMap[key]
+			rawset(record, underlying or key, value)
 		end,
 	}
 end
 
-local GROUP_MT = makeAliasMeta({
+local GROUP_ALIASES = {
 	allow = "Allows",
 	inherit_from = "InheritFrom",
 	can_target = "CanTarget",
 	name = "Name",
-})
+}
 
-local USER_MT = makeAliasMeta({
+local USER_ALIASES = {
 	allow = "Allows",
 	deny = "Denies",
 	group = "Group",
 	name = "Name",
 	id = "ID",
-})
+}
 
-local function decorateGroup(group)
-	if type(group) == "table" and getmetatable(group) == nil then
-		setmetatable(group, GROUP_MT)
-	end
-	return group
-end
+local GROUP_ALIAS_MT = buildAliasMetatable(GROUP_ALIASES)
+local USER_ALIAS_MT = buildAliasMetatable(USER_ALIASES)
 
-local function decorateUser(user)
-	if type(user) == "table" and getmetatable(user) == nil then
-		setmetatable(user, USER_MT)
+local function attachAliasMeta(record, meta)
+	if type(record) == "table" and getmetatable(record) == nil then
+		setmetatable(record, meta)
 	end
-	return user
+	return record
 end
 
-for _, group in pairs(UCL_CORE.Groups) do decorateGroup(group) end
-for _, user in pairs(UCL_CORE.Users) do decorateUser(user) end
-for _, user in pairs(UCL_CORE.Authed) do decorateUser(user) end
+local function wrapRecordFactory(container, fieldName, meta)
+	local factory = container[fieldName]
+	if type(factory) ~= "function" then return end
+	container[fieldName] = function(...)
+		return attachAliasMeta(factory(...), meta)
+	end
+end
 
-if UCL_CORE.NewGroup then
-	local origNewGroup = UCL_CORE.NewGroup
-	UCL_CORE.NewGroup = function(...)
-		return decorateGroup(origNewGroup(...))
-	end
-end
-if UCL_CORE.NewUser then
-	local origNewUser = UCL_CORE.NewUser
-	UCL_CORE.NewUser = function(...)
-		return decorateUser(origNewUser(...))
-	end
-end
-if UCL_CORE.NewGuest then
-	local origNewGuest = UCL_CORE.NewGuest
-	UCL_CORE.NewGuest = function(...)
-		return decorateUser(origNewGuest(...))
-	end
-end
+for _, groupRecord in pairs(UCL_CORE.Groups) do attachAliasMeta(groupRecord, GROUP_ALIAS_MT) end
+for _, userRecord in pairs(UCL_CORE.Users) do attachAliasMeta(userRecord, USER_ALIAS_MT) end
+for _, sessionRecord in pairs(UCL_CORE.Authed) do attachAliasMeta(sessionRecord, USER_ALIAS_MT) end
+
+wrapRecordFactory(UCL_CORE, "NewGroup", GROUP_ALIAS_MT)
+wrapRecordFactory(UCL_CORE, "NewUser", USER_ALIAS_MT)
+wrapRecordFactory(UCL_CORE, "NewGuest", USER_ALIAS_MT)
 
 ULib.ucl = setmetatable({
 	groups = ulx4.ucl.groups,
@@ -166,28 +156,32 @@ ULib.ucl = setmetatable({
 -- Legacy ULib.ucl helpers not exposed directly by ulx4.ucl
 function ULib.ucl.getUserRegisteredID(ply)
 	if not IsValid(ply) or not ply:IsPlayer() then return nil end
-	local steamid = ply.SteamID and ply:SteamID() or nil
-	local uid = ply.UniqueID and tostring(ply:UniqueID()) or nil
-	local ip = ""
-	if ply.IPAddress and ulx4.util and ulx4.util.splitPort then
-		ip = ulx4.util.splitPort(ply:IPAddress() or "")
-	end
-	local checkIndexes = { steamid, ip, uid }
-	for i = 1, #checkIndexes do
-		local index = checkIndexes[i]
-		if index and index ~= "" and ulx4.ucl.users[index] then
-			return steamid
+	local records = ulx4.ucl.users or {}
+	local steamID = ply.SteamID and ply:SteamID() or nil
+	local address = ""
+	if ply.IPAddress then
+		local rawAddress = ply:IPAddress() or ""
+		if ulx4.util and ulx4.util.splitPort then
+			address = ulx4.util.splitPort(rawAddress)
+		else
+			address = rawAddress
 		end
 	end
+	local uniqueID = ply.UniqueID and tostring(ply:UniqueID()) or ""
+	if steamID and steamID ~= "" and records[steamID] ~= nil then return steamID end
+	if address ~= "" and records[address] ~= nil then return steamID end
+	if uniqueID ~= "" and records[uniqueID] ~= nil then return steamID end
 	return nil
 end
 
 function ULib.ucl.getUserInfoFromID(id)
 	if type(id) ~= "string" then return nil end
-	id = string.upper(id)
-	if ulx4.ucl.users[id] then return ulx4.ucl.users[id] end
-	for key, record in pairs(ulx4.ucl.users) do
-		if string.upper(tostring(key)) == id then return record end
+	local wanted = id:upper()
+	local records = ulx4.ucl.users or {}
+	local direct = records[wanted]
+	if direct ~= nil then return direct end
+	for storedID, record in pairs(records) do
+		if tostring(storedID):upper() == wanted then return record end
 	end
 	return nil
 end
@@ -200,9 +194,15 @@ end
 -- Chat / console
 -------------------------------------------------------------------------------
 
+local function queueChatOutput(fn, ply, ...)
+	if ulx4.util and ulx4.util.namedQueueFunctionCall then
+		ulx4.util.namedQueueFunctionCall("ULibChats", fn, ply, ...)
+	end
+end
+
 function ULib.tsay(ply, msg, wait)
 	if wait then
-		ulx4.util.namedQueueFunctionCall("ULibChats", ULib.tsay, ply, msg, false)
+		queueChatOutput(ULib.tsay, ply, msg, false)
 		return
 	end
 	ulx4.chat.tsay(ply, msg)
@@ -210,7 +210,7 @@ end
 
 function ULib.tsayError(ply, msg, wait)
 	if wait then
-		ulx4.util.namedQueueFunctionCall("ULibChats", ULib.tsayError, ply, msg, false)
+		queueChatOutput(ULib.tsayError, ply, msg, false)
 		return
 	end
 	ulx4.chat.error(ply, msg)
@@ -218,7 +218,7 @@ end
 
 function ULib.tsayColor(ply, wait, ...)
 	if wait then
-		ulx4.util.namedQueueFunctionCall("ULibChats", ULib.tsayColor, ply, false, ...)
+		queueChatOutput(ULib.tsayColor, ply, false, ...)
 		return
 	end
 	ulx4.chat.color(ply, ...)
@@ -233,7 +233,7 @@ function ULib.consoleCommand(ply, cmd)
 		RunConsoleCommand(cmd)
 	elseif IsValid(ply) then
 		ply:ConCommand(cmd)
-	else
+	elseif game and game.ConsoleCommand then
 		game.ConsoleCommand(cmd .. "\n")
 	end
 end
@@ -251,9 +251,8 @@ function ULib.execFile(path, queueName, noMount)
 end
 
 function ULib.clientRPC(plys, fn, ...)
-	if SERVER and ulx4.rpc then
-		return ulx4.rpc.send(plys, fn, ...)
-	end
+	if not (SERVER and ulx4.rpc) then return nil end
+	return ulx4.rpc.send(plys, fn, ...)
 end
 
 function ULib.replicatedWritableCvar(sv_cvar, cl_cvar, default_value, save, notify, access)
@@ -339,21 +338,25 @@ function ULib.setVar(varLocation, varValue, rootTable)
 end
 
 function ULib.removeCommentHeader(data, commentChar)
-	commentChar = commentChar or ";"
-	local lines = {}
-	for line in (tostring(data or "") .. "\n"):gmatch("(.-)\r?\n") do
-		lines[#lines + 1] = line
+	local marker = commentChar or ";"
+	local source = tostring(data or "") .. "\n"
+	local rows = {}
+	for chunk in source:gmatch("([^\n]*)\n") do
+		rows[#rows + 1] = chunk:gsub("\r$", "")
 	end
-	local headerEnd = 0
-	for i = 1, #lines do
-		local trimmed = string.Trim(lines[i])
-		if trimmed == "" or trimmed:sub(1, 1) == commentChar then
-			headerEnd = i
-		else
+	local bodyStart = #rows + 1
+	for index = 1, #rows do
+		local candidate = string.Trim(rows[index])
+		if candidate ~= "" and candidate:sub(1, 1) ~= marker then
+			bodyStart = index
 			break
 		end
 	end
-	return string.Trim(table.concat(lines, "\n", headerEnd + 1))
+	local body = {}
+	for index = bodyStart, #rows do
+		body[#body + 1] = rows[index]
+	end
+	return string.Trim(table.concat(body, "\n"))
 end
 
 function ULib.stripQuotes(str)
@@ -389,106 +392,103 @@ function ULib.isValidIP(ip)
 end
 
 function ULib.pluginVersionStr(plugin)
-	local meta = ULib.plugins and ULib.plugins[plugin]
-	if not meta then
-		return ulx4.util.pluginVersionStr(plugin)
+	local entry = ULib.plugins and ULib.plugins[plugin]
+	if not entry then return ulx4.util.pluginVersionStr(plugin) end
+	local versionText = tostring(entry.Version)
+	if entry.WorkshopMounted then return "v" .. versionText .. "w" end
+	if entry.IsRelease then return "v" .. versionText end
+	local localBuild = entry.BuildNumLocal
+	if not localBuild or entry.BuildHidden then
+		return "v" .. versionText .. "d"
 	end
-	local version = tostring(meta.Version)
-	if meta.WorkshopMounted then
-		return "v" .. version .. "w"
+	local rendered = localBuild
+	if type(localBuild) == "number" and not (localBuild <= 1400000000 or localBuild >= 5000000000) then
+		rendered = os.date("%x", localBuild)
 	end
-	if meta.IsRelease then
-		return "v" .. version
-	end
-	local build = meta.BuildNumLocal
-	if build and not meta.BuildHidden then
-		if type(build) == "number" and build > 1400000000 and build < 5000000000 then
-			build = os.date("%x", build)
-		end
-		return string.format("v%sd (%s)", version, tostring(build))
-	end
-	return "v" .. version .. "d"
+	return string.format("v%sd (%s)", versionText, tostring(rendered))
 end
 
 -------------------------------------------------------------------------------
 -- Plugin registry helpers
 -------------------------------------------------------------------------------
 
-local function prunePluginTable(value, depth)
-	depth = depth or 0
-	if depth > 8 then return nil end
-	local kind = type(value)
-	if kind == "string" or kind == "number" or kind == "boolean" then return value end
-	if kind ~= "table" then return nil end
-	local copy = {}
-	for key, item in pairs(value) do
-		if type(key) == "string" or type(key) == "number" then
-			local cleaned = prunePluginTable(item, depth + 1)
-			if cleaned ~= nil then copy[key] = cleaned end
+local function trimPluginPayload(value, level)
+	level = level or 0
+	if level > 8 then return nil end
+	local valueType = type(value)
+	if valueType == "string" or valueType == "number" or valueType == "boolean" then
+		return value
+	end
+	if valueType ~= "table" then return nil end
+	local cleaned = {}
+	for field, child in pairs(value) do
+		local fieldType = type(field)
+		if fieldType == "string" or fieldType == "number" then
+			local cloned = trimPluginPayload(child, level + 1)
+			if cloned ~= nil then cleaned[field] = cloned end
 		end
 	end
-	return copy
+	return cleaned
 end
 
-local function markWorkshopPresence(data)
-	if not data.WorkshopID or not engine or not engine.GetAddons then return end
-	local ok, installed = pcall(engine.GetAddons)
-	if not ok or type(installed) ~= "table" then return end
-	local folderKey = tostring(data.WorkshopID)
-	for i = 1, #installed do
-		local item = installed[i]
-		if item and item.mounted and type(item.file) == "string" and item.file:find(folderKey, 1, true) then
-			data.WorkshopMounted = true
-			return
+local function detectWorkshopMounted(plugin)
+	if not plugin.WorkshopID or not engine or type(engine.GetAddons) ~= "function" then return end
+	local ok, addonList = pcall(engine.GetAddons)
+	if not ok or type(addonList) ~= "table" then return end
+	local wanted = tostring(plugin.WorkshopID)
+	for _, addonEntry in ipairs(addonList) do
+		if addonEntry and addonEntry.mounted and type(addonEntry.file) == "string" then
+			if addonEntry.file:find(wanted, 1, true) then
+				plugin.WorkshopMounted = true
+				return
+			end
 		end
 	end
 end
 
 function ULib.registerPlugin(pluginData)
-	if type(pluginData) ~= "table" or type(pluginData.Name) ~= "string" then return end
-
-	local name = pluginData.Name
-	local stored = ULib.plugins[name]
-	if stored then
-		table.Merge(stored, pluginData)
-		pluginData = stored
+	if type(pluginData) ~= "table" or type(pluginData.Name) ~= "string" then return nil end
+	local pluginKey = pluginData.Name
+	local existing = ULib.plugins[pluginKey]
+	local record
+	if existing then
+		table.Merge(existing, pluginData)
+		record = existing
 	else
-		ULib.plugins[name] = pluginData
+		record = pluginData
+		ULib.plugins[pluginKey] = record
 	end
-
-	markWorkshopPresence(pluginData)
-
+	detectWorkshopMounted(record)
 	if SERVER then
-		ULib.clientRPC(nil, "ULib.registerPlugin", prunePluginTable(pluginData))
+		ULib.clientRPC(nil, "ULib.registerPlugin", trimPluginPayload(record))
 	end
-	return pluginData
+	return record
 end
 
 if SERVER then
 	hook.Add("PlayerInitialSpawn", "ULX4_SendLegacyPlugins", function(ply)
-		for _, info in pairs(ULib.plugins) do
-			ULib.clientRPC(ply, "ULib.registerPlugin", prunePluginTable(info))
+		for _, pluginInfo in pairs(ULib.plugins) do
+			ULib.clientRPC(ply, "ULib.registerPlugin", trimPluginPayload(pluginInfo))
 		end
 	end)
 end
 
-local function pluginUpdateReceiver(plugin)
-	return function(body)
-		local remoteBuild = tonumber(body)
+local function makePluginUpdateHandler(plugin)
+	return function(response)
+		local remoteBuild = tonumber(response)
 		if not remoteBuild then return end
 		plugin.BuildNumRemote = remoteBuild
-		if plugin.BuildNumRemoteReceivedCallback then
-			pcall(plugin.BuildNumRemoteReceivedCallback, plugin.BuildNumLocal, remoteBuild)
-		end
+		local notify = plugin.BuildNumRemoteReceivedCallback
+		if notify then pcall(notify, plugin.BuildNumLocal, remoteBuild) end
 	end
 end
 
 function ULib.updateCheck(name, url)
 	local plugin = ULib.plugins[name]
 	if not plugin or plugin.BuildNumRemote then return nil end
-	if not (http and http.Fetch) then return nil end
 	if type(url) ~= "string" or url == "" then return nil end
-	http.Fetch(url, pluginUpdateReceiver(plugin))
+	if not (http and http.Fetch) then return nil end
+	http.Fetch(url, makePluginUpdateHandler(plugin))
 	return true
 end
 
@@ -500,103 +500,110 @@ function ULib.pcallError(fn, ...)
 	return ulx4.util.pcallError(fn, ...)
 end
 
-local function legacyDataPath(path)
-	path = tostring(path or "")
-	if path:sub(1, 5):lower() == "data/" then
-		return path:sub(6), true
+local function resolveLegacyPath(path)
+	local normalized = tostring(path or "")
+	if normalized:sub(1, 5):lower() == "data/" then
+		return normalized:sub(6), true
 	end
-	return path, false
+	return normalized, false
 end
 
 function ULib.fileExists(path, noMount)
-	path = tostring(path or "")
-	local noData, isData = legacyDataPath(path)
-	if file.Exists(path, "MOD") then return true end
-	if isData and file.Exists(noData, "DATA") then return true end
-	if not noMount and file.Exists(path, "GAME") then return true end
-	if not noMount and isData and file.Exists(noData, "MOD") then return true end
+	local rawPath = tostring(path or "")
+	local innerPath, isData = resolveLegacyPath(rawPath)
+	if file.Exists(rawPath, "MOD") then return true end
+	if isData and file.Exists(innerPath, "DATA") then return true end
+	if noMount then return false end
+	if file.Exists(rawPath, "GAME") then return true end
+	if isData and file.Exists(innerPath, "MOD") then return true end
 	return false
 end
 
 function ULib.fileRead(path, noMount)
-	path = tostring(path or "")
-	local noData, isData = legacyDataPath(path)
-	if not ULib.fileExists(path, noMount) then return nil end
+	local rawPath = tostring(path or "")
+	local innerPath, isData = resolveLegacyPath(rawPath)
+	if not ULib.fileExists(rawPath, noMount) then return nil end
 	if isData then
-		if file.Exists(noData, "DATA") then
-			local content = file.Read(noData, "DATA")
-			if content ~= nil then return content end
+		if file.Exists(innerPath, "DATA") then
+			local payload = file.Read(innerPath, "DATA")
+			if payload ~= nil then return payload end
 		end
-		if file.Exists(path, "MOD") then
-			local content = file.Read(path, "MOD")
-			if content ~= nil then return content end
+		if file.Exists(rawPath, "MOD") then
+			local payload = file.Read(rawPath, "MOD")
+			if payload ~= nil then return payload end
 		end
-		if not noMount and file.Exists(path, "GAME") then return file.Read(path, "GAME") end
+		if not noMount and file.Exists(rawPath, "GAME") then
+			return file.Read(rawPath, "GAME")
+		end
 	else
-		if not noMount and file.Exists(path, "GAME") then
-			local content = file.Read(path, "GAME")
-			if content ~= nil then return content end
+		if not noMount and file.Exists(rawPath, "GAME") then
+			local payload = file.Read(rawPath, "GAME")
+			if payload ~= nil then return payload end
 		end
-		if file.Exists(path, "MOD") then return file.Read(path, "MOD") end
+		if file.Exists(rawPath, "MOD") then
+			return file.Read(rawPath, "MOD")
+		end
 	end
 	return nil
 end
 
 function ULib.fileWrite(path, content)
-	local noData, isData = legacyDataPath(path)
+	local innerPath, isData = resolveLegacyPath(path)
 	if not isData then return nil end
-	return file.Write(noData, tostring(content or ""))
+	return file.Write(innerPath, tostring(content or ""))
 end
 
 function ULib.fileAppend(path, content)
-	local noData, isData = legacyDataPath(path)
+	local innerPath, isData = resolveLegacyPath(path)
 	if not isData then return nil end
+	local addition = tostring(content or "")
 	if file.Append then
-		file.Append(noData, tostring(content or ""))
+		file.Append(innerPath, addition)
 		return true
 	end
-	local existing = file.Read(noData) or ""
-	return file.Write(noData, existing .. tostring(content or ""))
+	local prior = file.Read(innerPath) or ""
+	return file.Write(innerPath, prior .. addition)
 end
 
 function ULib.fileDelete(path)
-	local noData, isData = legacyDataPath(path)
+	local innerPath, isData = resolveLegacyPath(path)
 	if not isData then return nil end
-	return file.Delete(noData)
+	return file.Delete(innerPath)
 end
 
 function ULib.fileCreateDir(path)
-	local noData, isData = legacyDataPath(path)
+	local innerPath, isData = resolveLegacyPath(path)
 	if not isData then return nil end
-	if file.CreateDir then return file.CreateDir(noData) end
+	if file.CreateDir then return file.CreateDir(innerPath) end
 end
 
 function ULib.fileIsDir(path, noMount)
-	if file.IsDir then
-		return file.IsDir(path, noMount and "MOD" or "GAME")
-	end
-	return false
+	if not file.IsDir then return false end
+	return file.IsDir(path, noMount and "MOD" or "GAME")
 end
 
 function ULib.isSandbox()
-	if GAMEMODE and GAMEMODE.IsSandboxDerived ~= nil then
-		return GAMEMODE.IsSandboxDerived == true
+	local mode = GAMEMODE
+	if mode and mode.IsSandboxDerived ~= nil then
+		return mode.IsSandboxDerived == true
 	end
-	if not game or not game.GetMap then return false end
-	local gm = (GAMEMODE and GAMEMODE.FolderName) or (engine and engine.ActiveGamemode and engine.ActiveGamemode()) or ""
-	if gm == "sandbox" then return true end
-	if GAMEMODE and GAMEMODE.DerivedFrom then
-		for _, name in ipairs(GAMEMODE.DerivedFrom) do
-			if name == "sandbox" then return true end
+	if not (game and game.GetMap) then return false end
+	local folder = mode and mode.FolderName or nil
+	if not folder and engine and engine.ActiveGamemode then
+		folder = engine.ActiveGamemode()
+	end
+	if folder == "sandbox" then return true end
+	if mode and type(mode.DerivedFrom) == "table" then
+		for index = 1, #mode.DerivedFrom do
+			if mode.DerivedFrom[index] == "sandbox" then return true end
 		end
 	end
 	return false
 end
 
 function ULib.log(str)
-	if SERVER then
-		print("[" .. os.date("%H:%M:%S") .. "] " .. tostring(str))
-	end
+	if not SERVER then return end
+	print(string.format("[%s] %s", os.date("%H:%M:%S"), tostring(str)))
 end
 
 function ULib.parseKeyValues(str, convert)
@@ -615,195 +622,234 @@ function ULib.getUniqueIDForPlayer(ply)
 	return ulx4.ucl.getUniqueIDForPlayer(ply)
 end
 
-function ULib.getPicker(ply, radius)
-	if not IsValid(ply) then return nil end
-	radius = tonumber(radius) or 30
-	local ok, picked = pcall(function()
-		if util and util.GetPlayerTrace and util.TraceLine then
-			local hit = util.TraceLine(util.GetPlayerTrace(ply))
-			if hit and IsValid(hit.Entity) and hit.Entity:IsPlayer() then
-				return hit.Entity
-			end
-		end
-		if not (ply.GetPos and ply.GetAimVector) then return nil end
-		local origin = ply:GetPos()
-		local viewAngle = ply:GetAimVector():Angle()
-		local candidate, bestDelta
-		local everyone = player.GetAll()
-		for i = 1, #everyone do
-			local other = everyone[i]
-			if other ~= ply and IsValid(other) and other:IsPlayer() then
-				local aimVec = other:GetPos() - Vector(0, 0, 16) - origin
-				local otherAngle = aimVec:Angle()
-				local delta = math.abs(math.NormalizeAngle(otherAngle.pitch - viewAngle.pitch))
-					+ math.abs(math.NormalizeAngle(otherAngle.yaw - viewAngle.yaw))
-				if not bestDelta or delta < bestDelta then
-					bestDelta = delta
-					candidate = other
-				end
-			end
-		end
-		if candidate and bestDelta and bestDelta <= radius then return candidate end
-		return nil
-	end)
-	if ok then return picked end
+local function tracePlayerUnderCrosshair(ply)
+	if not (util and util.GetPlayerTrace and util.TraceLine) then return nil end
+	local traceResult = util.TraceLine(util.GetPlayerTrace(ply))
+	if not traceResult then return nil end
+	local hitEntity = traceResult.Entity
+	if IsValid(hitEntity) and hitEntity:IsPlayer() then return hitEntity end
 	return nil
 end
 
-local function keywordMatches(piece, ply, players)
-	local found = {}
-	local lead = piece:sub(1, 1)
-	if lead == "$" then
-		local p = ULib.getPlyByID(piece:sub(2))
-		if p then found[#found + 1] = p end
-	elseif piece == "*" then
-		for i = 1, #players do found[#found + 1] = players[i] end
-	elseif piece == "^" then
-		if IsValid(ply) then found[1] = ply end
-	elseif lead == "@" then
-		if #piece == 1 then
-			local target = ULib.getPicker(ply)
-			if target then found[1] = target end
-		elseif team and team.GetPlayers then
-			local teamKey = piece:sub(2)
-			local teamNumber = tonumber(teamKey)
-			if teamNumber then
-				local list = team.GetPlayers(teamNumber) or {}
-				for i = 1, #list do found[#found + 1] = list[i] end
-			elseif team.GetAllTeams then
-				for id, info in pairs(team.GetAllTeams() or {}) do
-					if info.Name == teamKey then
-						local list = team.GetPlayers(id) or {}
-						for i = 1, #list do found[#found + 1] = list[i] end
-						break
-					end
+local function angularOffsetFromAim(origin, viewAngles, targetPly)
+	local targetOffset = targetPly:GetPos() - Vector(0, 0, 16) - origin
+	local targetAngles = targetOffset:Angle()
+	local pitchDelta = math.NormalizeAngle(targetAngles.pitch - viewAngles.pitch)
+	local yawDelta = math.NormalizeAngle(targetAngles.yaw - viewAngles.yaw)
+	return math.abs(pitchDelta) + math.abs(yawDelta)
+end
+
+function ULib.getPicker(ply, radius)
+	if not IsValid(ply) then return nil end
+	local maxAngle = tonumber(radius) or 30
+	local ok, picked = pcall(function()
+		local directHit = tracePlayerUnderCrosshair(ply)
+		if directHit then return directHit end
+		if not (ply.GetPos and ply.GetAimVector) then return nil end
+		local origin = ply:GetPos()
+		local viewAngles = ply:GetAimVector():Angle()
+		local closestPlayer, closestOffset = nil, nil
+		local candidates = player.GetAll()
+		for index = 1, #candidates do
+			local other = candidates[index]
+			if other ~= ply and IsValid(other) and other:IsPlayer() then
+				local offset = angularOffsetFromAim(origin, viewAngles, other)
+				if closestOffset == nil or offset < closestOffset then
+					closestPlayer, closestOffset = other, offset
 				end
 			end
 		end
-	elseif lead == "#" or lead == "%" then
-		local groupName = piece:sub(2)
-		if UCL_CORE.Groups[groupName] then
-			for i = 1, #players do
-				local p = players[i]
-				if IsValid(p) then
-					local hit
-					if lead == "#" then
-						hit = UCL_CORE.GetUserGroup(p) == groupName
-					else
-						hit = UCL_CORE.CheckGroup(p, groupName)
-					end
-					if hit then found[#found + 1] = p end
-				end
-			end
+		if closestPlayer and closestOffset and closestOffset <= maxAngle then
+			return closestPlayer
 		end
-	else
-		local additional = hook and hook.Run and hook.Run(ULib.HOOK_GETUSERS_CUSTOM_KEYWORD, piece, ply)
-		if type(additional) == "table" then
-			for i = 1, #additional do found[#found + 1] = additional[i] end
+		return nil
+	end)
+	if not ok then return nil end
+	return picked
+end
+
+local function collectTeamMembers(teamSelector)
+	if teamSelector == "" or not (team and team.GetPlayers) then return {} end
+	local numericTeam = tonumber(teamSelector)
+	if numericTeam then
+		return team.GetPlayers(numericTeam) or {}
+	end
+	if not team.GetAllTeams then return {} end
+	local teams = team.GetAllTeams() or {}
+	for teamID, teamInfo in pairs(teams) do
+		if teamInfo and teamInfo.Name == teamSelector then
+			return team.GetPlayers(teamID) or {}
 		end
 	end
-	return found
+	return {}
+end
+
+local function collectCustomKeywordPlayers(piece, caller)
+	if not (hook and hook.Run) then return {} end
+	local result = hook.Run(ULib.HOOK_GETUSERS_CUSTOM_KEYWORD, piece, caller)
+	if type(result) == "table" then return result end
+	return {}
+end
+
+local function collectGroupMembers(players, prefix, groupName)
+	local matched = {}
+	if not UCL_CORE.Groups[groupName] then return matched end
+	for index = 1, #players do
+		local candidate = players[index]
+		if IsValid(candidate) then
+			local isMember
+			if prefix == "#" then
+				isMember = UCL_CORE.GetUserGroup(candidate) == groupName
+			else
+				isMember = UCL_CORE.CheckGroup(candidate, groupName)
+			end
+			if isMember then matched[#matched + 1] = candidate end
+		end
+	end
+	return matched
+end
+
+local function resolveKeywordPlayers(piece, caller, players)
+	local sigil = piece:sub(1, 1)
+	if sigil == "$" then
+		local target = ULib.getPlyByID(piece:sub(2))
+		if target then return { target } end
+		return {}
+	elseif piece == "*" then
+		local everyone = {}
+		for index = 1, #players do everyone[index] = players[index] end
+		return everyone
+	elseif piece == "^" then
+		if IsValid(caller) then return { caller } end
+		return {}
+	elseif sigil == "@" then
+		if #piece == 1 then
+			local aimed = ULib.getPicker(caller)
+			if aimed then return { aimed } end
+			return {}
+		end
+		return collectTeamMembers(piece:sub(2))
+	elseif sigil == "#" or sigil == "%" then
+		return collectGroupMembers(players, sigil, piece:sub(2))
+	end
+	return collectCustomKeywordPlayers(piece, caller)
+end
+
+local function appendMatchingNames(destination, players, pattern)
+	local needle = pattern:lower()
+	for index = 1, #players do
+		local candidate = players[index]
+		if IsValid(candidate) and candidate:IsPlayer() and candidate:Nick():lower():find(needle, 1, true) then
+			destination[#destination + 1] = candidate
+		end
+	end
 end
 
 function ULib.getUsers(target, enable_keywords, ply)
-	if type(target) ~= "string" or target == "" then return false, "Empty target string." end
+	if type(target) ~= "string" or target == "" then
+		return false, "Empty target string."
+	end
 	local players = player.GetAll()
-	local whole = target:lower()
-	for i = 1, #players do
-		local p = players[i]
-		if IsValid(p) and p:IsPlayer() and p:Nick():lower() == whole then
-			return { p }
+	local lowerTarget = target:lower()
+	for index = 1, #players do
+		local candidate = players[index]
+		if IsValid(candidate) and candidate:IsPlayer() and candidate:Nick():lower() == lowerTarget then
+			return { candidate }
 		end
 	end
-
-	local gathered = {}
-	for rawPiece in string.gmatch(target, "[^,]+") do
-		local piece = tostring(rawPiece):gsub("^%s+", ""):gsub("%s+$", "")
-		if piece ~= "" then
-			local resolved = false
+	local collected = {}
+	for rawToken in string.gmatch(target, "[^,]+") do
+		local token = tostring(rawToken):gsub("^%s+", ""):gsub("%s+$", "")
+		if token ~= "" then
+			local handled = false
 			if enable_keywords then
-				local inverted = false
-				if piece:sub(1, 1) == "!" and #piece > 1 then
-					inverted = true
-					piece = piece:sub(2)
+				local negate = false
+				if token:sub(1, 1) == "!" and #token > 1 then
+					negate = true
+					token = token:sub(2)
 				end
-				local hits = keywordMatches(piece, ply, players)
-				if inverted then
-					resolved = true
-					local selected = {}
-					for i = 1, #hits do selected[hits[i]] = true end
-					for i = 1, #players do
-						local p = players[i]
-						if not selected[p] then gathered[#gathered + 1] = p end
+				local hits = resolveKeywordPlayers(token, ply, players)
+				if negate then
+					handled = true
+					local hitSet = {}
+					for index = 1, #hits do hitSet[hits[index]] = true end
+					for index = 1, #players do
+						local candidate = players[index]
+						if not hitSet[candidate] then collected[#collected + 1] = candidate end
 					end
 				elseif #hits > 0 then
-					resolved = true
-					for i = 1, #hits do gathered[#gathered + 1] = hits[i] end
+					handled = true
+					for index = 1, #hits do collected[#collected + 1] = hits[index] end
 				end
 			end
-			if not resolved then
-				local needle = piece:lower()
-				for i = 1, #players do
-					local p = players[i]
-					if IsValid(p) and p:IsPlayer() and p:Nick():lower():find(needle, 1, true) then
-						gathered[#gathered + 1] = p
-					end
-				end
+			if not handled then
+				appendMatchingNames(collected, players, token)
 			end
 		end
 	end
+	local unique = {}
+	local seen = {}
+	for index = 1, #collected do
+		local candidate = collected[index]
+		if not seen[candidate] then
+			seen[candidate] = true
+			unique[#unique + 1] = candidate
+		end
+	end
+	if #unique == 0 then return false, "No matching target could be resolved." end
+	return unique
+end
 
-	local output, present = {}, {}
-	for i = 1, #gathered do
-		local p = gathered[i]
-		if not present[p] then
-			present[p] = true
-			output[#output + 1] = p
-		end
+local function lookupKeywordUser(query, caller)
+	if query == "^" and caller then
+		if IsValid(caller) then return caller end
+		return false, "A console caller cannot use ^ as a target."
 	end
-	if #output == 0 then return false, "No matching target could be resolved." end
-	return output
+	if query == "@" and IsValid(caller) then
+		local aimed = ULib.getPicker(caller)
+		if aimed then return aimed end
+		return false, "Crosshair picker did not find a player."
+	end
+	if query:sub(1, 1) == "$" then
+		local target = ULib.getPlyByID(query:sub(2))
+		if target then return target end
+	end
+	if hook and hook.Run then
+		local custom = hook.Run(ULib.HOOK_GETUSER_CUSTOM_KEYWORD, query, caller)
+		if IsValid(custom) then return custom end
+	end
+	return nil
 end
 
 function ULib.getUser(target, enable_keywords, ply)
-	if type(target) ~= "string" or target == "" then return false, "Empty target string." end
+	if type(target) ~= "string" or target == "" then
+		return false, "Empty target string."
+	end
 	local players = player.GetAll()
 	local query = target:lower()
-	for i = 1, #players do
-		local p = players[i]
-		if IsValid(p) and p:IsPlayer() and p:Nick():lower() == query then
-			return p
+	for index = 1, #players do
+		local candidate = players[index]
+		if IsValid(candidate) and candidate:IsPlayer() and candidate:Nick():lower() == query then
+			return candidate
 		end
 	end
-
 	if enable_keywords then
-		if query == "^" and ply then
-			if IsValid(ply) then return ply end
-			return false, "A console caller cannot use ^ as a target."
-		elseif query == "@" and IsValid(ply) then
-			local picked = ULib.getPicker(ply)
-			if not picked then return false, "Crosshair picker did not find a player." end
-			return picked
-		elseif query:sub(1, 1) == "$" then
-			local p = ULib.getPlyByID(query:sub(2))
-			if p then return p end
-		end
-		local custom = hook and hook.Run and hook.Run(ULib.HOOK_GETUSER_CUSTOM_KEYWORD, query, ply)
-		if IsValid(custom) then return custom end
+		local keywordResult, keywordError = lookupKeywordUser(query, ply)
+		if keywordResult then return keywordResult end
+		if keywordError then return false, keywordError end
 	end
-
-	local hits = {}
-	for i = 1, #players do
-		local p = players[i]
-		if IsValid(p) and p:IsPlayer() and p:Nick():lower():find(query, 1, true) then
-			hits[#hits + 1] = p
+	local matches = {}
+	for index = 1, #players do
+		local candidate = players[index]
+		if IsValid(candidate) and candidate:IsPlayer() and candidate:Nick():lower():find(query, 1, true) then
+			matches[#matches + 1] = candidate
 		end
 	end
-	if #hits == 0 then return false, "No matching target could be resolved." end
-	if #hits == 1 then return hits[1] end
-	local labels = {}
-	for i = 1, #hits do labels[i] = hits[i]:Nick() end
-	return false, "Several players match: " .. table.concat(labels, ", ") .. ". Please enter a more specific name."
+	if #matches == 0 then return false, "No matching target could be resolved." end
+	if #matches == 1 then return matches[1] end
+	local names = {}
+	for index = 1, #matches do names[index] = matches[index]:Nick() end
+	return false, "Several players match: " .. table.concat(names, ", ") .. ". Please enter a more specific name."
 end
 
 -------------------------------------------------------------------------------
@@ -813,17 +859,15 @@ end
 ULib.sayCmds = ULib.sayCmds or {}
 
 function ULib.addSayCommand(say_cmd, fn_call, access, hide_say, nospace)
-	local alias = string.lower(tostring(say_cmd))
-	ULib.sayCmds[alias] = { fn = fn_call, access = access, hide = hide_say, noSpace = nospace }
-	return ulx4.commands.addSay(say_cmd, function(ply, match, argv, argsString)
-		return fn_call(ply, match, argv, argsString)
-	end, access, hide_say, nospace)
+	local key = tostring(say_cmd):lower()
+	ULib.sayCmds[key] = { fn = fn_call, access = access, hide = hide_say, noSpace = nospace }
+	return ulx4.commands.addSay(say_cmd, fn_call, access, hide_say, nospace)
 end
 
 function ULib.removeSayCommand(say_cmd)
-	local alias = string.lower(tostring(say_cmd))
-	ULib.sayCmds[alias] = nil
-	ulx4.commands.sayAliases[alias] = nil
+	local key = tostring(say_cmd):lower()
+	ULib.sayCmds[key] = nil
+	ulx4.commands.sayAliases[key] = nil
 end
 
 -------------------------------------------------------------------------------
@@ -856,21 +900,21 @@ ULib.cmds = {
 
 -- Legacy command-table helpers used by a few ULX3 addons / debug tools
 function ULib.cmds.getCommandTableAndArgv(commandName, argv, valveErrorCorrection)
-	local name = string.lower(tostring(commandName or ""))
-	argv = type(argv) == "table" and argv or {}
-	local cmd = ulx4.commands.translatedCmds[name]
+	local lookup = string.lower(tostring(commandName or ""))
+	local arguments = type(argv) == "table" and argv or {}
+	local command = ulx4.commands.translatedCmds[lookup]
 	local consumed = 0
-	while not cmd and consumed < #argv do
-		local nextName = name .. " " .. string.lower(tostring(argv[consumed + 1]))
-		local nextCmd = ulx4.commands.translatedCmds[nextName]
-		if not nextCmd then break end
-		name = nextName
-		cmd = nextCmd
+	while command == nil and consumed < #arguments do
+		local extended = lookup .. " " .. string.lower(tostring(arguments[consumed + 1]))
+		local candidate = ulx4.commands.translatedCmds[extended]
+		if candidate == nil then break end
+		lookup = extended
+		command = candidate
 		consumed = consumed + 1
 	end
-	local rest = {}
-	for i = consumed + 1, #argv do rest[#rest + 1] = argv[i] end
-	return cmd, name, rest
+	local remainder = {}
+	for index = consumed + 1, #arguments do remainder[#remainder + 1] = arguments[index] end
+	return command, lookup, remainder
 end
 
 function ULib.cmds.execute(cmdTable, ply, commandName, argv)
@@ -922,36 +966,33 @@ function ulx.command(category, command, fn, say_cmd, hide_say, nospace, unsafe)
 end
 
 function ulx.soundComplete(ply, args)
-	local prefix = tostring(args or ""):gsub("^%s+", ""):gsub("%s+$", "")
-	local result = {}
-	local folder = prefix:match("^(.*[/\\])") or ""
-	local entries = {}
+	local typed = tostring(args or ""):gsub("^%s+", ""):gsub("%s+$", "")
+	local directory = typed:match("^(.*[/\\])") or ""
+	local names = {}
 	if file and file.Find then
-		local ok, listed = pcall(file.Find, "sound/" .. folder .. "*", "GAME")
-		if ok and type(listed) == "table" then entries = listed end
+		local ok, listed = pcall(file.Find, "sound/" .. directory .. "*", "GAME")
+		if ok and type(listed) == "table" then names = listed end
 	end
-	for i = 1, #entries do
-		local fullPath = folder .. entries[i]
-		if prefix == "" or fullPath:sub(1, #prefix) == prefix then
-			result[#result + 1] = fullPath
+	local suggestions = {}
+	for index = 1, #names do
+		local candidate = directory .. names[index]
+		if typed == "" or candidate:sub(1, #typed) == typed then
+			suggestions[#suggestions + 1] = candidate
 		end
 	end
-	return result
+	return suggestions
 end
 
 function ulx.convar(command, value, help, access)
-	if not access then access = ULib.ACCESS_ALL end
-	if not help then help = "" end
+	access = access or ULib.ACCESS_ALL
+	help = help or ""
 	ulx4.ucl.registerAccess("ulx " .. command, access, help, "Cvar")
-
-	local cvarSuffix = tostring(command):gsub(" ", "_")
-	local cvarName = "ulx_" .. cvarSuffix
-
-	local handle = ulx4.cvars.replicated(cvarName, cvarName, tostring(value), true, false, access)
-
+	local suffix = tostring(command):gsub(" ", "_")
+	local convarName = "ulx_" .. suffix
+	local handle = ulx4.cvars.replicated(convarName, convarName, tostring(value), true, false, access)
 	ulx.cvars[string.lower(tostring(command))] = {
 		help = help,
-		cvar = cvarSuffix,
+		cvar = suffix,
 		original = command,
 		obj = handle,
 	}
@@ -960,13 +1001,17 @@ end
 
 function ulx.addToHelpManually(category, cmd, helpStr, access_tag)
 	if ulx4.cn and ulx4.cn.category then category = ulx4.cn.category(category) end
-	ulx.cmdsByCategory[category] = ulx.cmdsByCategory[category] or {}
-	table.insert(ulx.cmdsByCategory[category], {
+	local bucket = ulx.cmdsByCategory[category]
+	if not bucket then
+		bucket = {}
+		ulx.cmdsByCategory[category] = bucket
+	end
+	bucket[#bucket + 1] = {
 		access_tag = access_tag,
 		cmd = cmd,
 		helpStr = helpStr,
 		manual = true,
-	})
+	}
 end
 
 function ulx.logString(str)
@@ -974,52 +1019,54 @@ function ulx.logString(str)
 		ulx4.log.write(tostring(str))
 		return
 	end
-	local line = "[" .. os.date("%H:%M:%S") .. "] " .. tostring(str)
-	if SERVER then
-		print(line)
+	if not SERVER then return end
+	print(string.format("[%s] %s", os.date("%H:%M:%S"), tostring(str)))
+end
+
+local function renderLogTarget(value)
+	if type(value) == "table" then
+		local labels = {}
+		for index = 1, #value do
+			local member = value[index]
+			if IsValid(member) then labels[#labels + 1] = member:Nick() end
+		end
+		return table.concat(labels, ", ")
 	end
+	if IsValid(value) then return value:Nick() end
+	return tostring(value or "?")
+end
+
+local function renderLogTemplate(template, adminLabel, arguments)
+	local cursor = 0
+	local function substitute(lengthSpec, code)
+		if code == "A" then return adminLabel end
+		cursor = cursor + 1
+		local current = arguments[cursor]
+		if code == "T" or code == "p" then
+			return renderLogTarget(current)
+		elseif code == "q" then
+			return '"' .. tostring(current or "") .. '"'
+		elseif code == "i" then
+			local numeric = tonumber(current)
+			return tostring(numeric ~= nil and numeric or current or "")
+		end
+		local text = tostring(current or "")
+		local limit = tonumber(lengthSpec)
+		if limit then return text:sub(1, limit) end
+		return text
+	end
+	return tostring(template or ""):gsub("#([%.%d]*)(%a)", substitute)
 end
 
 function ulx.fancyLogAdmin(calling_ply, formatStr, ...)
-	local args = { ... }
-	-- Legacy callers sometimes pass a leading boolean (logToAdmins / hide echo style)
-	if type(formatStr) == "boolean" then
-		formatStr = args[1]
-		table.remove(args, 1)
-	elseif type(formatStr) == "table" then
-		formatStr = args[1]
-		table.remove(args, 1)
+	local arguments = { ... }
+	local formatKind = type(formatStr)
+	if formatKind == "boolean" or formatKind == "table" then
+		formatStr = arguments[1]
+		table.remove(arguments, 1)
 	end
-	local adminName = IsValid(calling_ply) and calling_ply:Nick() or "Console"
-
-	local index = 0
-	local msg = tostring(formatStr or ""):gsub("#([%.%d]*)(%a)", function(lenSpec, code)
-		if code == "A" then return adminName end
-		index = index + 1
-		local value = args[index]
-		if code == "T" or code == "p" then
-			if type(value) == "table" then
-				local names = {}
-				for i = 1, #value do
-					if IsValid(value[i]) then names[#names + 1] = value[i]:Nick() end
-				end
-				return table.concat(names, ", ")
-			elseif IsValid(value) then
-				return value:Nick()
-			end
-			return tostring(value or "?")
-		elseif code == "q" then
-			return '"' .. tostring(value or "") .. '"'
-		elseif code == "i" then
-			return tostring(tonumber(value) or value or "")
-		end
-		if lenSpec and tonumber(lenSpec) then
-			return tostring(value or ""):sub(1, tonumber(lenSpec))
-		end
-		return tostring(value or "")
-	end)
-
-	ulx.logString(msg)
+	local adminLabel = IsValid(calling_ply) and calling_ply:Nick() or "Console"
+	ulx.logString(renderLogTemplate(formatStr, adminLabel, arguments))
 end
 
 function ulx.fancyLog(calling_ply, formatStr, ...)
@@ -1035,21 +1082,22 @@ function ulx.logServAct(str)
 end
 
 function ulx.dumpTable(tbl, indent, seen)
-	indent = indent or 0
-	seen = seen or {}
+	local level = indent or 0
+	local visited = seen or {}
 	if type(tbl) ~= "table" then return tostring(tbl) end
-	if seen[tbl] then return "<recursive>" end
-	seen[tbl] = true
-	local out = {}
-	for k, v in pairs(tbl) do
-		local prefix = string.rep("  ", indent)
-		if type(v) == "table" then
-			out[#out + 1] = prefix .. tostring(k) .. ":\n" .. ulx.dumpTable(v, indent + 1, seen)
+	if visited[tbl] then return "<recursive>" end
+	visited[tbl] = true
+	local pad = string.rep("  ", level)
+	local rows = {}
+	for key, value in pairs(tbl) do
+		local label = tostring(key)
+		if type(value) == "table" then
+			rows[#rows + 1] = pad .. label .. ":\n" .. ulx.dumpTable(value, level + 1, visited)
 		else
-			out[#out + 1] = prefix .. tostring(k) .. " = " .. tostring(v)
+			rows[#rows + 1] = pad .. label .. " = " .. tostring(value)
 		end
 	end
-	return table.concat(out, "\n")
+	return table.concat(rows, "\n")
 end
 
 -------------------------------------------------------------------------------
@@ -1078,20 +1126,19 @@ function ulx.addKickReason(reason)
 end
 
 local function refreshGroupNames()
-	local names = {}
-	local groups = ulx4.ucl.groups or {}
-	for name in pairs(groups) do
-		names[#names + 1] = tostring(name)
+	local roster = {}
+	for groupName in pairs(ulx4.ucl.groups or {}) do
+		roster[#roster + 1] = tostring(groupName)
 	end
-	table.sort(names)
-
-	for i = #ulx.group_names, 1, -1 do ulx.group_names[i] = nil end
-	for i = #ulx.group_names_no_user, 1, -1 do ulx.group_names_no_user[i] = nil end
-	for i = 1, #names do
-		ulx.group_names[#ulx.group_names + 1] = names[i]
-		if names[i] ~= "user" then
-			ulx.group_names_no_user[#ulx.group_names_no_user + 1] = names[i]
-		end
+	table.sort(roster)
+	local allGroups = ulx.group_names
+	local withoutUser = ulx.group_names_no_user
+	for index = #allGroups, 1, -1 do allGroups[index] = nil end
+	for index = #withoutUser, 1, -1 do withoutUser[index] = nil end
+	for index = 1, #roster do
+		local groupName = roster[index]
+		allGroups[#allGroups + 1] = groupName
+		if groupName ~= "user" then withoutUser[#withoutUser + 1] = groupName end
 	end
 end
 
@@ -1105,39 +1152,39 @@ if hook and hook.Add then
 end
 
 -- ULX3 exclusive state (used by teleport / freeze-like commands)
-local exclusiveState = {}
+local exclusiveReasons = {}
 
 function ulx.setExclusive(ply, reason)
 	if not IsValid(ply) then return end
 	if reason == nil or reason == false then
-		exclusiveState[ply] = nil
+		exclusiveReasons[ply] = nil
 	else
-		exclusiveState[ply] = tostring(reason)
+		exclusiveReasons[ply] = tostring(reason)
 	end
 end
 
 function ulx.getExclusive(ply, calling_ply)
 	if not IsValid(ply) then return false end
-	local reason = exclusiveState[ply]
+	local reason = exclusiveReasons[ply]
 	if not reason then return false end
 	if calling_ply ~= nil and ply == calling_ply then
 		return "You are currently " .. reason .. "!"
 	end
-	local nick = (ply.Nick and ply:Nick()) or "Target"
+	local nick = ply.Nick and ply:Nick() or "Target"
 	return nick .. " is currently " .. reason .. "!"
 end
 
 if hook and hook.Add then
 	hook.Add("PlayerDisconnected", "LegacyULib_ExclusiveCleanup", function(ply)
-		exclusiveState[ply] = nil
+		exclusiveReasons[ply] = nil
 	end)
 end
 
 function ulx.uteamEnabled()
-	if ULib and ULib.isSandbox then
-		return ULib.isSandbox() and not (GAMEMODE and GAMEMODE.Name == "DarkRP")
-	end
-	return false
+	if not (ULib and ULib.isSandbox) then return false end
+	local sandbox = ULib.isSandbox()
+	if not sandbox then return sandbox end
+	return not (GAMEMODE and GAMEMODE.Name == "DarkRP")
 end
 
 -- ULib player noclip restriction compatibility (NoNoclip / DisallowNoclip)
