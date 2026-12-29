@@ -260,13 +260,127 @@ function UCL.PatternBlocksGroup(pattern, groupName, callingGroupName)
 	return false
 end
 
+-- Evaluates a ULib getUsers-style target pattern against a plain target
+-- descriptor: { group, nick, ids = { ... }, team, teamName, isCaller }.
+-- Supports *, ^, $id, @team, #group, %group, group names, nickname fragments
+-- and "!" negation. Negated tokens are AND-excluded (e.g. "!%a,!%b").
+function UCL.PatternBlocksInfo(pattern, info)
+	if type(pattern) ~= "string" or pattern == "" or type(info) ~= "table" then return false end
+	local targetGroup = info.group
+	local targetNick = info.nick and string.lower(tostring(info.nick)) or ""
+	local hasPositive, positiveMatched = false, false
+	local denyMatch = false
+
+	for token in string.gmatch(pattern, "[^%s,]+") do
+		if token ~= "" then
+			local deny = token:sub(1, 1) == "!"
+			local pat = deny and token:sub(2) or token
+			if pat ~= "" then
+				local matched = false
+				local lead = pat:sub(1, 1)
+				if pat == "*" then
+					matched = true
+				elseif pat == "^" then
+					matched = info.isCaller == true
+				elseif lead == "$" then
+					local needle = string.lower(pat:sub(2))
+					if needle ~= "" and type(info.ids) == "table" then
+						for i = 1, #info.ids do
+							if string.lower(tostring(info.ids[i])) == needle then
+								matched = true
+								break
+							end
+						end
+					end
+				elseif lead == "@" then
+					local key = pat:sub(2)
+					if key ~= "" then
+						local teamNum = tonumber(key)
+						if teamNum and info.team == teamNum then
+							matched = true
+						elseif info.teamName and string.lower(tostring(info.teamName)) == string.lower(key) then
+							matched = true
+						end
+					end
+				elseif lead == "#" then
+					local group = pat:sub(2)
+					if group ~= "" and UCL.Groups[group] then
+						matched = targetGroup == group
+					end
+				elseif lead == "%" then
+					local group = pat:sub(2)
+					if group ~= "" and UCL.Groups[group] and targetGroup then
+						matched = UCL.GroupInheritsGroup(targetGroup, group)
+					end
+				elseif UCL.Groups[pat] then
+					if targetGroup then matched = UCL.GroupInheritsGroup(targetGroup, pat) end
+				elseif targetNick ~= "" then
+					matched = targetNick:find(string.lower(pat), 1, true) ~= nil
+				end
+				if deny then
+					if matched then denyMatch = true end
+				else
+					hasPositive = true
+					if matched then positiveMatched = true end
+				end
+			end
+		end
+	end
+
+	if denyMatch then return true end
+	if hasPositive and not positiveMatched then return true end
+	return false
+end
+
+local function buildTargetInfo(targetPly, callingPly)
+	local info = {
+		group = UCL.GetUserGroup(targetPly),
+		ids = {},
+		isCaller = IsValid(callingPly) and targetPly == callingPly or false,
+	}
+	if targetPly.Nick then
+		local ok, nick = pcall(targetPly.Nick, targetPly)
+		if ok and nick ~= nil then info.nick = tostring(nick) end
+	end
+	local seen = {}
+	local function addID(value)
+		if value == nil then return end
+		local text = tostring(value)
+		if text == "" or seen[text] then return end
+		seen[text] = true
+		info.ids[#info.ids + 1] = text
+	end
+	if targetPly.SteamID then pcall(function() addID(targetPly:SteamID()) end) end
+	if targetPly.UniqueID then pcall(function() addID(targetPly:UniqueID()) end) end
+	if targetPly.UserID then
+		pcall(function()
+			local uid = targetPly:UserID()
+			addID(uid)
+			if uid ~= nil then addID("BOT" .. tostring(uid)) end
+		end)
+	end
+	if targetPly.Team then
+		pcall(function() info.team = tonumber(targetPly:Team()) end)
+	end
+	if info.team and team and team.GetName then
+		pcall(function() info.teamName = team.GetName(info.team) end)
+	end
+	return info
+end
+
+-- Returns true when the ULib-style target pattern excludes targetPly for callingPly.
+function UCL.PatternBlocksPlayer(pattern, targetPly, callingPly)
+	if type(pattern) ~= "string" or pattern == "" then return false end
+	if not IsValid(targetPly) then return false end
+	return UCL.PatternBlocksInfo(pattern, buildTargetInfo(targetPly, callingPly))
+end
+
 function UCL.PatternBlocksTarget(pattern, targetPly, callingPly)
 	if not pattern or pattern == "" then return false end
 	if not IsValid(targetPly) then return false end
 	if IsValid(callingPly) and targetPly == callingPly then return false end
 	local targetGroup = UCL.GetUserGroup(targetPly)
-	local callingGroup = IsValid(callingPly) and UCL.GetUserGroup(callingPly) or nil
-	return UCL.PatternBlocksGroup(pattern, targetGroup, callingGroup)
+	return UCL.PatternBlocksGroup(pattern, targetGroup, nil)
 end
 
 -- Checks the caller's group can_target restriction against a player target.

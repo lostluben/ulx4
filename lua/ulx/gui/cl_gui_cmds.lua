@@ -14,6 +14,7 @@
 local GUI = ulx.GUI
 
 GUI.CmdSearch = GUI.CmdSearch or ""
+GUI.CmdScrollPos = GUI.CmdScrollPos or 0
 
 function GUI.BuildCmdsTab(parent)
 	if GUI.Commands == nil then
@@ -478,8 +479,67 @@ function GUI.BuildCmdsTab(parent)
 		updateArgsVisibilityForSelection(true)
 	end
 	
+	local function targetInfoForStatePlayer(pl)
+		local ucl = ulx and ulx.UCL
+		local group = pl.group
+		if (not group or group == "") and ucl then group = ucl.ACCESS_ALL end
+		local isCaller = pl.is_viewer == true
+		if pl.is_viewer == nil then
+			local lp = LocalPlayer and LocalPlayer() or nil
+			if IsValid(lp) then
+				local sid = lp.SteamID and lp:SteamID() or nil
+				if sid and sid ~= "" and tostring(pl.id) == tostring(sid) then isCaller = true end
+			end
+		end
+		return {
+			group = group,
+			nick = tostring(pl.name or ""),
+			ids = { tostring(pl.id or "") },
+			isCaller = isCaller,
+		}
+	end
+
+	local function targetPatternBlocksStatePlayer(pattern, pl)
+		if type(pattern) ~= "string" or pattern == "" then return false end
+		local ucl = ulx and ulx.UCL
+		if ucl and ucl.PatternBlocksInfo then
+			return ucl.PatternBlocksInfo(pattern, targetInfoForStatePlayer(pl)) == true
+		end
+		return false
+	end
+
+	-- ULX3 calculateValidPlayers: hide targets excluded by the selected command's
+	-- target/access-tag restriction or by the caller's group can_target.
+	local function filterTargetPlayers(allPlayers, playerParam)
+		if type(allPlayers) ~= "table" then return {} end
+		if type(playerParam) ~= "table" then return allPlayers end
+		local ignoreCanTarget = playerParam.ignoreCanTarget == true
+		local restriction = type(playerParam.restriction) == "string" and playerParam.restriction or nil
+		if restriction and restriction ~= "" then
+			if restriction:sub(1, 1) == "$" then
+				ignoreCanTarget = true
+				restriction = restriction:sub(2)
+			end
+			if restriction == "*" or restriction == "" then restriction = nil end
+		else
+			restriction = nil
+		end
+		local targetPattern = type(playerParam.target) == "string" and playerParam.target ~= "" and playerParam.target or nil
+		local out = {}
+		for i = 1, #allPlayers do
+			local pl = allPlayers[i]
+			local allowed = true
+			if not ignoreCanTarget and pl.can_target_blocked then allowed = false end
+			if allowed and targetPattern and targetPatternBlocksStatePlayer(targetPattern, pl) then allowed = false end
+			if allowed and restriction and targetPatternBlocksStatePlayer(restriction, pl) then allowed = false end
+			if allowed then out[#out + 1] = pl end
+		end
+		return out
+	end
+
 	local function buildPlayerRows(cmd, playerParam, force)
-		local players = (GUI.State and GUI.State.players) or {}
+		local allPlayers = (GUI.State and GUI.State.players) or {}
+		local players = filterTargetPlayers(allPlayers, playerParam)
 		local valid = {}
 		local sigParts = {}
 		for i = 1, #players do
@@ -487,8 +547,22 @@ function GUI.BuildCmdsTab(parent)
 			sigParts[#sigParts + 1] = tostring(players[i].id) .. ":" .. tostring(players[i].name) .. ":" .. tostring(players[i].group)
 		end
 		local sig = table.concat(sigParts, "|")
+		local isMulti = playerParam.type == "players"
 		for id in pairs(GUI.CmdSelectedPlayers) do
 			if not valid[id] then GUI.CmdSelectedPlayers[id] = nil end
+		end
+		if not isMulti then
+			local keepID
+			for i = 1, #players do
+				local id = players[i].id
+				if GUI.CmdSelectedPlayers[id] then
+					if keepID then
+						GUI.CmdSelectedPlayers[id] = nil
+					else
+						keepID = id
+					end
+				end
+			end
 		end
 		if page.playerAnchor and not valid[page.playerAnchor] then page.playerAnchor = nil end
 	
@@ -504,7 +578,6 @@ function GUI.BuildCmdsTab(parent)
 		page.playerRows = {}
 		page.playerOrder = {}
 		if force then page.playerAnchor = nil end
-		local isMulti = playerParam.type == "players"
 		for i = 1, #players do
 			local pl = players[i]
 			page.playerOrder[#page.playerOrder + 1] = pl.id
@@ -753,14 +826,15 @@ function GUI.BuildCmdsTab(parent)
 			page.currentPlayerParam = playerParam
 
 			buildArgsList(cmd)
-			if page.argsShown then
-				hideArgsPanel(animate ~= false)
-			end
 
 			if hasPlayers then
 				buildPlayerRows(cmd, playerParam, true)
 				showPlayerPanel(animate ~= false)
-				-- Args panel stays hidden until a target player is selected
+				if argsHasSelection() then
+					showArgsPanel(cmd, true, animate ~= false)
+				elseif page.argsShown then
+					hideArgsPanel(animate ~= false)
+				end
 			else
 				pList:Clear()
 				page.playerRows = {}
@@ -789,14 +863,12 @@ function GUI.BuildCmdsTab(parent)
 		if GUI.SelectedCommand and string.lower(GUI.SelectedCommand) == string.lower(cmd.name) then
 			-- Clicking the selected command again deselects it and closes panels
 			GUI.SelectedCommand = nil
-			GUI.CmdSelectedPlayers = {}
 			GUI.CmdArgValues = {}
 			updateCmdRowStates()
 			applyCommandSelection(nil, true)
 			return
 		end
 		GUI.SelectedCommand = cmd.name
-		GUI.CmdSelectedPlayers = {}
 		GUI.CmdArgValues = {}
 		updateCmdRowStates()
 		applyCommandSelection(cmd, true)
@@ -825,6 +897,38 @@ function GUI.BuildCmdsTab(parent)
 
 	local leftScroll, cmdList = GUI.CreateScrollPanel(parent, leftX, 30, leftW, maskH)
 	local leftPanel = leftScroll:GetParent()
+
+	local function getLeftVBar()
+		if not IsValid(leftScroll) then return nil end
+		if leftScroll.GetVBar then
+			local ok, bar = pcall(leftScroll.GetVBar, leftScroll)
+			if ok and bar then return bar end
+		end
+		return leftScroll.VBar
+	end
+
+	local function readLeftScroll()
+		local bar = getLeftVBar()
+		if not bar then return nil end
+		if bar.GetScroll then
+			local ok, pos = pcall(bar.GetScroll, bar)
+			if ok and tonumber(pos) then return tonumber(pos) end
+		end
+		local raw = bar.scroll or bar.Scroll
+		if tonumber(raw) then return tonumber(raw) end
+		return nil
+	end
+
+	local function writeLeftScroll(pos)
+		local bar = getLeftVBar()
+		if not bar or not pos or pos <= 0 then return end
+		if bar.SetScroll then pcall(bar.SetScroll, bar, pos) end
+	end
+
+	GUI.PageClose = function()
+		local pos = readLeftScroll()
+		if pos ~= nil then GUI.CmdScrollPos = pos end
+	end
 
 	-- Draggable divider between command list (sidebar) and workspace
 	local sideSplitter = GUI.CreateVGUI("DPanel", parent)
@@ -1017,6 +1121,38 @@ function GUI.BuildCmdsTab(parent)
 	else
 		updateHint()
 	end
+
+	local function restoreLeftScroll()
+		local target = tonumber(GUI.CmdScrollPos) or 0
+		if target <= 0 then return end
+		local done = false
+		local tries = 0
+		local hookName = "ULX4_GUI_CmdScrollRestore"
+		local function finish()
+			done = true
+			if hook and hook.Remove then hook.Remove("Think", hookName) end
+		end
+		local function tryApply()
+			if done then return end
+			if not IsValid(leftScroll) then
+				finish()
+				return
+			end
+			tries = tries + 1
+			local bar = getLeftVBar()
+			-- VBar.Enabled becomes true after the scroll panel performs its layout.
+			if bar and (bar.Enabled == true or tries >= 20) then
+				writeLeftScroll(target)
+				finish()
+			end
+		end
+		if hook and hook.Add then
+			if hook.Remove then hook.Remove("Think", hookName) end
+			hook.Add("Think", hookName, tryApply)
+		end
+		tryApply()
+	end
+	restoreLeftScroll()
 
 	-------------------------------------------------------------------------------
 	-- In-place refresh on data updates (never rebuilds the page)

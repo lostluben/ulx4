@@ -1015,32 +1015,72 @@ local function isPlayerEntity(ply)
 	return ply:IsPlayer() == true
 end
 
-local function isTargetAllowed(callingPly, target, spec)
+local function splitAccessTag(tag)
+	local pieces = {}
+	if type(tag) ~= "string" or tag == "" or tag == "*" then return pieces end
+	local pos, len = 1, #tag
+	while pos <= len do
+		local openPos = tag:find("<", pos, true)
+		if not openPos then
+			for word in string.gmatch(tag:sub(pos), "%S+") do pieces[#pieces + 1] = word end
+			break
+		end
+		for word in string.gmatch(tag:sub(pos, openPos - 1), "%S+") do pieces[#pieces + 1] = word end
+		local closePos = tag:find(">", openPos + 1, true)
+		if not closePos then
+			pieces[#pieces + 1] = tag:sub(openPos + 1)
+			break
+		end
+		pieces[#pieces + 1] = tag:sub(openPos + 1, closePos - 1)
+		pos = closePos + 1
+	end
+	return pieces
+end
+
+local function isTargetAllowed(callingPly, target, spec, accessRestriction)
 	if not IsValid(target) or not IsValid(callingPly) then return true end
-	-- Self (^) is always a valid target; local host ownership bypasses restrictions
-	if target == callingPly then return true end
-	if UCL.IsOwner and UCL.IsOwner(callingPly) then return true end
 
 	local targetPattern, ignoreCanTarget = nil, false
 	if type(spec) == "table" then
 		targetPattern = spec.target
 		ignoreCanTarget = spec.ignoreCanTarget == true
+			or (ARG.ignoreCanTarget ~= nil and specHas(spec, ARG.ignoreCanTarget))
 	elseif type(spec) == "string" then
 		targetPattern = spec
 	end
 
-	-- Group can_target restriction (applies on top of any command target pattern)
+	local restriction = accessRestriction
+	if type(restriction) == "string" and restriction ~= "" then
+		if restriction:sub(1, 1) == "$" then
+			ignoreCanTarget = true
+			restriction = restriction:sub(2)
+		end
+		if restriction == "*" or restriction == "" then restriction = nil end
+	else
+		restriction = nil
+	end
+
+	local function patternBlocks(pattern)
+		if type(pattern) ~= "string" or pattern == "" then return false end
+		if UCL.PatternBlocksPlayer then
+			return UCL.PatternBlocksPlayer(pattern, target, callingPly) == true
+		end
+		return UCL.PatternBlocksTarget(pattern, target, callingPly) == true
+	end
+
+	-- Command target patterns and access-tag restrictions also apply to self
+	-- (e.g. target="!^") and to the local host.
+	if patternBlocks(targetPattern) then return false end
+	if patternBlocks(restriction) then return false end
+
+	-- Self is always allowed by can_target; the local host bypasses can_target.
+	if target == callingPly then return true end
+	if UCL.IsOwner and UCL.IsOwner(callingPly) then return true end
+
 	if not ignoreCanTarget then
 		local callerGroup = UCL.GetUserGroup(callingPly)
 		local groupPattern = UCL.GetGroupCanTarget(callerGroup)
 		if groupPattern and UCL.PatternBlocksTarget(groupPattern, target, callingPly) then
-			return false
-		end
-	end
-
-	-- Command specific target restriction (e.g. target="!%superadmin")
-	if targetPattern and targetPattern ~= "" then
-		if UCL.PatternBlocksTarget(targetPattern, target, callingPly) then
 			return false
 		end
 	end
@@ -1317,7 +1357,7 @@ function Commands.dispatchConsole(ply, commandFirstWord, args)
 	Commands.execute(ply, name, best, rest, false)
 end
 
-local function parseArgForType(callingPly, spec, argv, cursor)
+local function parseArgForType(callingPly, spec, argv, cursor, plyRestriction)
 	local argType = spec.type
 	local optional = isOptionalSpec(spec)
 	local invisible = spec.invisible or (argType and argType.invisible)
@@ -1336,7 +1376,7 @@ local function parseArgForType(callingPly, spec, argv, cursor)
 			if first == "*" then
 				cursor = cursor + 1
 				for _, p in ipairs(player.GetAll()) do
-					if IsValid(p) and p:IsPlayer() and isTargetAllowed(callingPly, p, spec) then
+					if IsValid(p) and p:IsPlayer() and isTargetAllowed(callingPly, p, spec, plyRestriction) then
 						targets[#targets + 1] = p
 					end
 				end
@@ -1345,7 +1385,7 @@ local function parseArgForType(callingPly, spec, argv, cursor)
 					local token = argv[cursor]
 					local resolved = resolvePlayer(callingPly, token)
 					if resolved then
-						if not isTargetAllowed(callingPly, resolved, spec) then
+						if not isTargetAllowed(callingPly, resolved, spec, plyRestriction) then
 							return false, "target not permitted: " .. resolved:Nick(), cursor
 						end
 						targets[#targets + 1] = resolved
@@ -1391,7 +1431,7 @@ local function parseArgForType(callingPly, spec, argv, cursor)
 		if token ~= nil then
 			local resolved, err = resolvePlayer(callingPly, token)
 			if resolved then
-				if not isTargetAllowed(callingPly, resolved, spec) then
+				if not isTargetAllowed(callingPly, resolved, spec, plyRestriction) then
 					return false, "You may not target " .. resolved:Nick() .. "!", cursor
 				end
 				target = resolved
@@ -1521,12 +1561,13 @@ function Commands.execute(callingPly, invokedName, cmdObj, argv, isSay)
 	if not cmdObj then return end
 
 	local accessName = invokedName
-	local accessAllowed
+	local accessAllowed, accessTag
 	if SERVER and not IsValid(callingPly) then
 		accessAllowed = true
 	else
-		local okQuery, allowed = pcall(UCL.Query, callingPly, accessName)
+		local okQuery, allowed, tag = pcall(UCL.Query, callingPly, accessName)
 		accessAllowed = okQuery and allowed
+		if okQuery then accessTag = tag end
 	end
 
 	if not accessAllowed then
@@ -1553,13 +1594,18 @@ function Commands.execute(callingPly, invokedName, cmdObj, argv, isSay)
 
 	local args = {}
 	local cursor = 1
+	local accessPieces = splitAccessTag(accessTag)
+	local visibleArgNum = 0
 
 	for i = 1, #cmdObj.args do
 		local spec = cmdObj.args[i]
+		local visible = not (spec.invisible or (spec.type and spec.type.invisible))
+		if visible then visibleArgNum = visibleArgNum + 1 end
 		if isOpposite and oppositeArgs and oppositeArgs[i] ~= nil then
 			args[i] = oppositeArgs[i]
 		else
-			local ok, value, newCursor = parseArgForType(callingPly, spec, argv, cursor)
+			local plyRestriction = visible and accessPieces[visibleArgNum] or nil
+			local ok, value, newCursor = parseArgForType(callingPly, spec, argv, cursor, plyRestriction)
 			if not ok then
 				if IsValid(callingPly) and isPlayerEntity(callingPly) then
 					Chat.error(callingPly, string.format("Command \"%s\", argument #%d: %s", tostring(invokedName), i, tostring(value)))

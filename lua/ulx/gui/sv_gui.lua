@@ -145,6 +145,9 @@ local function buildState(ply)
 	-- Online players (including bots, matching ULX3 XGUI player lists).
 	-- Always populated: the Commands tab needs target players even for admins
 	-- who do not have xgui_managegroups.
+	local viewerGroup = IsValid(ply) and UCL.GetUserGroup(ply) or nil
+	local viewerCanTarget = viewerGroup and UCL.Groups[viewerGroup] and UCL.Groups[viewerGroup].CanTarget or nil
+	local viewerIsOwner = IsValid(ply) and UCL.IsOwner and UCL.IsOwner(ply) or false
 	local players = player.GetAll()
 	for i = 1, #players do
 		local target = players[i]
@@ -175,12 +178,18 @@ local function buildState(ply)
 				end
 			end
 			local group = UCL.GetUserGroup(target)
-			state.players[#state.players + 1] = {
+			local entry = {
 				id = id,
 				name = target:Nick(),
 				group = group,
 				bot = isBot,
 			}
+			if IsValid(ply) and target == ply then entry.is_viewer = true end
+			if not viewerIsOwner and viewerCanTarget and IsValid(ply) and target ~= ply and UCL.PatternBlocksTarget then
+				local okBlock, blocked = pcall(UCL.PatternBlocksTarget, viewerCanTarget, target, ply)
+				if okBlock and blocked then entry.can_target_blocked = true end
+			end
+			state.players[#state.players + 1] = entry
 		end
 	end
 
@@ -434,6 +443,16 @@ local function sendCommands(ply)
 								end
 
 								local paramOut = { type = t }
+								if t == "player" or t == "players" then
+									if type(spec.target) == "string" and spec.target ~= "" then paramOut.target = spec.target end
+									if spec.ignoreCanTarget == true or (ARGS.ignoreCanTarget ~= nil and specHasMarker(spec, ARGS.ignoreCanTarget)) then
+										paramOut.ignoreCanTarget = true
+									end
+									local plyRestriction = tagPieces[visibleArgNum]
+									if type(plyRestriction) == "string" and plyRestriction ~= "" and plyRestriction ~= "*" then
+										paramOut.restriction = plyRestriction
+									end
+								end
 								local hint = tostring(spec.hint or "")
 								if hint ~= "" then paramOut.hint = hint end
 								if specHasMarker(spec, ARGS.optional) or spec.optional == true then paramOut.optional = true end

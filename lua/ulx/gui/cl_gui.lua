@@ -918,6 +918,8 @@ function GUI.SelectTab(id)
 	end
 
 	if not IsValid(GUI.Content) then return end
+	if type(GUI.PageClose) == "function" then pcall(GUI.PageClose) end
+	GUI.PageClose = nil
 	GUI.ClearPanel(GUI.Content)
 	GUI.PageRefresh = nil
 
@@ -974,6 +976,8 @@ function GUI.OpenLanguageMenu()
 end
 
 function GUI.Close()
+	if type(GUI.PageClose) == "function" then pcall(GUI.PageClose) end
+	GUI.PageClose = nil
 	if IsValid(GUI.Frame) then
 		if GUI.Frame.SetKeyboardInputEnabled then GUI.Frame:SetKeyboardInputEnabled(false) end
 		GUI.Frame:Remove()
@@ -1150,6 +1154,8 @@ end
 
 function GUI.Open(skipRequest, skipTabSelect)
 	if IsValid(GUI.Frame) then
+		if type(GUI.PageClose) == "function" then pcall(GUI.PageClose) end
+		GUI.PageClose = nil
 		GUI.Frame:Remove()
 	end
 	GUI.TabButtons = {}

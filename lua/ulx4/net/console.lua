@@ -149,7 +149,7 @@ if SERVER then
 		local repeatMax = tonumber(spec.repeat_max or spec.repeatMax)
 		if repeatMax ~= nil then out.repeatMax = repeatMax end
 		if type(spec.target) == "string" then out.target = spec.target end
-		if spec.ignoreCanTarget == true then out.ignoreCanTarget = true end
+		if spec.ignoreCanTarget == true or (ARG.ignoreCanTarget ~= nil and specHas(spec, ARG.ignoreCanTarget)) then out.ignoreCanTarget = true end
 		if forced == true then out.forced = true end
 		if specHas(spec, ARG.restrictToCompletes) or spec.restrictToCompletes == true then out.restrictToCompletes = true end
 		return out
@@ -683,6 +683,7 @@ do
 					end
 					if (not a.hint or a.hint == "") and ma.hint and ma.hint ~= "" then a.hint = tostring(ma.hint) end
 					if a.target == nil then a.target = ma.target end
+					if ma.ignoreCanTarget then a.ignoreCanTarget = true end
 					if a.min == nil then a.min = tonumber(ma.min) end
 					if a.max == nil then a.max = tonumber(ma.max) end
 					if a.default == nil and ma.default ~= nil then a.default = ma.default end
@@ -710,6 +711,7 @@ do
 					end
 					if (not a.hint or a.hint == "") and ma.hint and ma.hint ~= "" then a.hint = tostring(ma.hint) end
 					if a.target == nil then a.target = ma.target end
+					if ma.ignoreCanTarget then a.ignoreCanTarget = true end
 					if a.min == nil then a.min = tonumber(ma.min) end
 					if a.max == nil then a.max = tonumber(ma.max) end
 					if a.default == nil and ma.default ~= nil then a.default = ma.default end
@@ -980,50 +982,39 @@ do
 				ignoreCanTarget = true
 				restriction = restriction:sub(2)
 			end
-			if restriction == "*" then restriction = nil end
+			if restriction == "*" or restriction == "" then restriction = nil end
 		else
 			restriction = nil
 		end
 
 		local callerPattern
-		if not ignoreCanTarget and UCL and UCL.GetGroupCanTarget and UCL.GetUserGroup and IsValid(ply) then
+		if not ignoreCanTarget and not (UCL and UCL.IsOwner and UCL.IsOwner(ply))
+			and UCL and UCL.GetGroupCanTarget and UCL.GetUserGroup and IsValid(ply) then
 			callerPattern = UCL.GetGroupCanTarget(UCL.GetUserGroup(ply))
+		end
+		local targetPattern = type(spec.target) == "string" and spec.target ~= "" and spec.target or nil
+
+		local function patternBlocks(pattern, target)
+			if type(pattern) ~= "string" or pattern == "" then return false end
+			if UCL and UCL.PatternBlocksPlayer then
+				return UCL.PatternBlocksPlayer(pattern, target, ply) == true
+			end
+			return UCL and UCL.PatternBlocksTarget and UCL.PatternBlocksTarget(pattern, target, ply) == true
 		end
 
 		local out = {}
 		for i = 1, #targets do
 			local p = targets[i]
 			local allowed = true
-			if IsValid(ply) and p ~= ply and UCL and UCL.PatternBlocksTarget then
-				if not ignoreCanTarget and callerPattern and UCL.PatternBlocksTarget(callerPattern, p, ply) then
+			if IsValid(p) then
+				if IsValid(ply) and p ~= ply and not ignoreCanTarget and callerPattern
+					and UCL.PatternBlocksTarget and UCL.PatternBlocksTarget(callerPattern, p, ply) then
 					allowed = false
 				end
-				if allowed and spec.target and spec.target ~= "" and UCL.PatternBlocksTarget(spec.target, p, ply) then
-					allowed = false
-				end
+				if allowed and patternBlocks(targetPattern, p) then allowed = false end
+				if allowed and patternBlocks(restriction, p) then allowed = false end
 			end
 			if allowed then out[#out + 1] = p end
-		end
-
-		local function narrowByUserPattern(list, pattern)
-			if type(pattern) ~= "string" or pattern == "" then return list end
-			local restricted = getUsersClient(pattern, true, ply)
-			local set = {}
-			if type(restricted) == "table" then
-				for i = 1, #restricted do set[restricted[i]] = true end
-			end
-			local narrowed = {}
-			for i = 1, #list do
-				if set[list[i]] then narrowed[#narrowed + 1] = list[i] end
-			end
-			return narrowed
-		end
-
-		if spec.target and spec.target ~= "" then
-			out = narrowByUserPattern(out, spec.target)
-		end
-		if restriction then
-			out = narrowByUserPattern(out, restriction)
 		end
 		return out
 	end
