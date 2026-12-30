@@ -1473,9 +1473,11 @@ end
 
 if ulx4 and ulx4.commands then
 	local commands = ulx4.commands
+	local wrapped = {}
 	local function wrapRegistrar(methodName)
+		if wrapped[methodName] then return end
 		local base = commands[methodName]
-		if type(base) ~= "function" or base.__ulx4Exported then return end
+		if type(base) ~= "function" then return end
 		local wrapper = function(...)
 			local result = base(...)
 			if type(result) == "table" then
@@ -1483,7 +1485,7 @@ if ulx4 and ulx4.commands then
 			end
 			return result
 		end
-		wrapper.__ulx4Exported = true
+		wrapped[methodName] = true
 		commands[methodName] = wrapper
 	end
 	wrapRegistrar("new")
