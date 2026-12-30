@@ -1126,7 +1126,8 @@ local function applyAction(ply, action, data)
 			if target then
 				UCL.Authed[target:UniqueID()] = user
 				if target.SetUserGroup then
-					pcall(function() target:SetUserGroup(groupName) end)
+					local ok, err = pcall(function() target:SetUserGroup(groupName) end)
+					if not ok then ErrorNoHalt("[ULX4] SetUserGroup error: " .. tostring(err) .. "\n") end
 				end
 			end
 			if API.cami and API.cami.signalUserGroupChanged then
@@ -1174,7 +1175,8 @@ local function applyAction(ply, action, data)
 			if target then
 				UCL.Authed[target:UniqueID()] = user
 				if target.SetUserGroup then
-					pcall(function() target:SetUserGroup(groupName) end)
+					local ok, err = pcall(function() target:SetUserGroup(groupName) end)
+					if not ok then ErrorNoHalt("[ULX4] SetUserGroup error: " .. tostring(err) .. "\n") end
 				end
 			end
 			if API.cami and API.cami.signalUserGroupChanged then
@@ -1206,7 +1208,8 @@ local function applyAction(ply, action, data)
 			if target then
 				UCL.Authed[target:UniqueID()] = UCL.NewGuest()
 				if target.SetUserGroup then
-					pcall(function() target:SetUserGroup(UCL.ACCESS_ALL) end)
+					local ok, err = pcall(function() target:SetUserGroup(UCL.ACCESS_ALL) end)
+					if not ok then ErrorNoHalt("[ULX4] SetUserGroup error: " .. tostring(err) .. "\n") end
 				end
 			end
 			UCL.SaveUsers()
@@ -1430,7 +1433,10 @@ net.Receive(NET, function(_, ply)
 	noticeKey, noticeText = applyAction(ply, action, data)
 	if noticeKey ~= "error" and action ~= "save_ucl" then
 		if ulx4 and ulx4.ucl and ulx4.ucl.syncAll then ulx4.ucl.syncAll() end
-		if hook and hook.Run then pcall(hook.Run, "UCLChanged") end
+		if hook and hook.Run then
+			local ok, err = pcall(hook.Run, "UCLChanged")
+			if not ok then ErrorNoHalt("[ULX4] UCLChanged hook error: " .. tostring(err) .. "\n") end
+		end
 	end
 	suppressUCLBroadcast = false
 	if noticeKey == "error" then

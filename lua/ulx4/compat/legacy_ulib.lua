@@ -153,6 +153,28 @@ ULib.ucl = setmetatable({
 	end,
 })
 
+local accessCategories = {}
+ULib.ucl.accessCategories = accessCategories
+
+local function refreshAccessCategories()
+	for access, definition in pairs(ulx4.ucl.registered or {}) do
+		if type(access) == "string" and type(definition) == "table" and definition.Category ~= nil then
+			accessCategories[access] = definition.Category
+		end
+	end
+end
+refreshAccessCategories()
+
+if type(UCL_CORE.RegisterAccess) == "function" and not UCL_CORE.__ulx4AccessCategoryHook then
+	UCL_CORE.__ulx4AccessCategoryHook = true
+	local baseRegisterAccess = UCL_CORE.RegisterAccess
+	UCL_CORE.RegisterAccess = function(...)
+		local result = baseRegisterAccess(...)
+		refreshAccessCategories()
+		return result
+	end
+end
+
 -- Legacy ULib.ucl helpers not exposed directly by ulx4.ucl
 function ULib.ucl.getUserRegisteredID(ply)
 	if not IsValid(ply) or not ply:IsPlayer() then return nil end
@@ -250,6 +272,41 @@ function ULib.execFile(path, queueName, noMount)
 	return ulx4.util.execFile(path)
 end
 
+function ULib.execString(f, queueName)
+	local lines = string.Explode("\n", tostring(f or ""))
+	local buffer = {}
+	local bufferLines = 0
+
+	local function flush()
+		if bufferLines == 0 then return end
+		local text = table.concat(buffer, "\n") .. "\n"
+		buffer = {}
+		bufferLines = 0
+		if ulx4.util and ulx4.util.queueFunctionCall then
+			ulx4.util.queueFunctionCall(ULib.consoleCommand, nil, text)
+		else
+			ULib.consoleCommand(nil, text)
+		end
+	end
+
+	for i = 1, #lines do
+		local line = string.Trim(lines[i])
+		local lower = line:lower()
+		if lower:sub(1, 5) == "exec " then
+			local cfg = lower:match("^exec%s+([%w%.]+)%s*/?/?.*$")
+			if cfg then
+				if not cfg:find(".cfg", 1, true) then cfg = cfg .. ".cfg" end
+				ULib.execFile("cfg/" .. cfg, queueName)
+			end
+		elseif line ~= "" then
+			buffer[#buffer + 1] = line
+			bufferLines = bufferLines + 1
+			if bufferLines >= 10 then flush() end
+		end
+	end
+	flush()
+end
+
 function ULib.clientRPC(plys, fn, ...)
 	if not (SERVER and ulx4.rpc) then return nil end
 	return ulx4.rpc.send(plys, fn, ...)
@@ -307,6 +364,10 @@ end
 
 function ULib.explode(separator, str, limit)
 	return ulx4.util.explode(separator, str, limit)
+end
+
+function ULib.splitPort(ipAndPort)
+	return unpack(ULib.explode(":", tostring(ipAndPort or "")))
 end
 
 function ULib.splitArgs(str, startToken, endToken)
@@ -580,6 +641,45 @@ end
 function ULib.fileIsDir(path, noMount)
 	if not file.IsDir then return false end
 	return file.IsDir(path, noMount and "MOD" or "GAME")
+end
+
+local function insertDirEntry(files, entry, relDir)
+	if relDir then
+		files[#files + 1] = relDir .. "/" .. entry
+	else
+		files[#files + 1] = entry
+	end
+end
+
+function ULib.filesInDir(dir, recurse, noMount, root)
+	if not ULib.fileIsDir(dir) then return nil end
+	if not (file and file.Find) then return nil end
+
+	local files = {}
+	local relDir
+	if root then
+		relDir = string.gsub(dir, root .. "[\\/]", "")
+	end
+	root = root or dir
+
+	local resultFiles, resultFolders = file.Find(dir .. "/*", noMount and "MOD" or "GAME")
+	resultFiles = resultFiles or {}
+	resultFolders = resultFolders or {}
+
+	for i = 1, #resultFiles do
+		insertDirEntry(files, resultFiles[i], relDir)
+	end
+	for i = 1, #resultFolders do
+		if recurse then
+			local subFiles = ULib.filesInDir(dir .. "/" .. resultFolders[i], recurse, noMount, root)
+			if subFiles then
+				for j = 1, #subFiles do files[#files + 1] = subFiles[j] end
+			end
+		else
+			insertDirEntry(files, resultFolders[i], relDir)
+		end
+	end
+	return files
 end
 
 function ULib.isSandbox()
@@ -1202,6 +1302,128 @@ if SERVER and FindMetaTable then
 	end
 end
 
+if SERVER then
+	local slapSounds = {
+		"physics/body/body_medium_impact_hard1.wav",
+		"physics/body/body_medium_impact_hard2.wav",
+		"physics/body/body_medium_impact_hard3.wav",
+		"physics/body/body_medium_impact_hard5.wav",
+		"physics/body/body_medium_impact_hard6.wav",
+		"physics/body/body_medium_impact_soft5.wav",
+		"physics/body/body_medium_impact_soft6.wav",
+		"physics/body/body_medium_impact_soft7.wav",
+	}
+
+	function ULib.slap(ent, damage, power, nosound)
+		if not IsValid(ent) then return end
+		if ent:GetMoveType() == MOVETYPE_OBSERVER then return end
+
+		damage = damage or 0
+		power = power or 500
+
+		if ent:IsPlayer() then
+			if not ent:Alive() then return end
+			if ent.InVehicle and ent:InVehicle() then ent:ExitVehicle() end
+			if ent:GetMoveType() == MOVETYPE_NOCLIP then ent:SetMoveType(MOVETYPE_WALK) end
+		end
+
+		if not nosound then
+			ent:EmitSound(slapSounds[math.random(#slapSounds)])
+		end
+
+		local direction = Vector(math.random(20) - 10, math.random(20) - 10, math.random(20) - 5)
+		if direction:LengthSqr() > 0 then direction:Normalize() end
+		local accel = direction * power
+		local moveType = ent:GetMoveType()
+		if moveType == MOVETYPE_VPHYSICS and ent.GetPhysicsObject then
+			local phys = ent:GetPhysicsObject()
+			if IsValid(phys) then
+				phys:ApplyForceCenter(accel * phys:GetMass())
+			else
+				ent:SetVelocity(accel)
+			end
+		else
+			ent:SetVelocity(accel)
+		end
+
+		local punchPitch = math.Rand(-20, 20)
+		local punchYaw = math.sqrt(math.max(0, 400 - punchPitch * punchPitch))
+		if math.random(0, 1) == 1 then punchYaw = -punchYaw end
+		if ent.ViewPunch then ent:ViewPunch(Angle(punchPitch, punchYaw, 0)) end
+
+		local newHp = ent:Health() - damage
+		if newHp <= 0 then
+			if ent:IsPlayer() then
+				ent:Kill()
+			else
+				ent:Fire("break", 1, 0)
+			end
+			return
+		end
+		ent:SetHealth(newHp)
+	end
+
+	function ULib.getSpawnInfo(ply)
+		if not IsValid(ply) or not ply:IsPlayer() then return end
+		local info = {}
+		ply.ULibSpawnInfo = info
+		info.health = ply:Health()
+		info.maxhealth = ply:GetMaxHealth()
+		info.armor = ply:Armor()
+
+		local active = ply:GetActiveWeapon()
+		if IsValid(active) then info.curweapon = active:GetClass() end
+
+		local weapons = ply:GetWeapons()
+		local data = {}
+		for i = 1, #weapons do
+			local weapon = weapons[i]
+			local class = weapon:GetClass()
+			data[class] = {
+				clip1 = weapon:Clip1(),
+				clip2 = weapon:Clip2(),
+				ammo1 = ply:GetAmmoCount(weapon:GetPrimaryAmmoType()),
+				ammo2 = ply:GetAmmoCount(weapon:GetSecondaryAmmoType()),
+			}
+		end
+		info.data = data
+	end
+
+	local function restoreSpawnWeapons(ply, info)
+		if not IsValid(ply) then return end
+		ply:StripAmmo()
+		ply:StripWeapons()
+		for class, data in pairs(info.data or {}) do
+			if ply.BreachGive then
+				ply:BreachGive(class)
+			else
+				ply:Give(class)
+			end
+			local weapon = ply:GetWeapon(class)
+			if IsValid(weapon) then
+				weapon:SetClip1(data.clip1 or 0)
+				weapon:SetClip2(data.clip2 or 0)
+				ply:SetAmmo(data.ammo1 or 0, weapon:GetPrimaryAmmoType())
+				ply:SetAmmo(data.ammo2 or 0, weapon:GetSecondaryAmmoType())
+			end
+		end
+		if info.curweapon then ply:SelectWeapon(info.curweapon) end
+	end
+
+	function ULib.spawn(ply, restore)
+		if not IsValid(ply) or not ply:IsPlayer() then return end
+		ply:Spawn()
+		if restore and ply.ULibSpawnInfo then
+			local info = ply.ULibSpawnInfo
+			ply:SetHealth(info.health or 100)
+			ply:SetMaxHealth(info.maxhealth or 100)
+			ply:SetArmor(info.armor or 0)
+			timer.Simple(0.1, function() restoreSpawnWeapons(ply, info) end)
+			ply.ULibSpawnInfo = nil
+		end
+	end
+end
+
 -------------------------------------------------------------------------------
 -- Built-in plugin registrations (ULib / ULX)
 -------------------------------------------------------------------------------
@@ -1235,4 +1457,38 @@ for i = 1, #builtinPluginSpecs do
 	info.Author = "Team Ulysses"
 	info.URL = "https://ulyssesmod.net"
 	ULib.registerPlugin(info)
+end
+
+local function exportUlxCommandFunction(commandName, cmdObj)
+	if type(commandName) ~= "string" then return end
+	local lower = string.lower(commandName)
+	if lower:sub(1, 4) ~= "ulx " then return end
+	local shortName = string.gsub(lower:sub(5), "%s+", "_")
+	if shortName == "" or ulx[shortName] ~= nil then return end
+	local callback = cmdObj and (cmdObj.callback or cmdObj.fn)
+	if type(callback) == "function" then
+		ulx[shortName] = callback
+	end
+end
+
+if ulx4 and ulx4.commands then
+	local commands = ulx4.commands
+	local function wrapRegistrar(methodName)
+		local base = commands[methodName]
+		if type(base) ~= "function" or base.__ulx4Exported then return end
+		local wrapper = function(...)
+			local result = base(...)
+			if type(result) == "table" then
+				exportUlxCommandFunction(result.cmd, result)
+			end
+			return result
+		end
+		wrapper.__ulx4Exported = true
+		commands[methodName] = wrapper
+	end
+	wrapRegistrar("new")
+	wrapRegistrar("addRaw")
+	for name, cmdObj in pairs(commands.translatedCmds or {}) do
+		exportUlxCommandFunction(name, cmdObj)
+	end
 end

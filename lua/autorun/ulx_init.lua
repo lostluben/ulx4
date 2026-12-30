@@ -70,6 +70,7 @@ if SERVER then
   include("ulx4/core/settings.lua")
   include("ulx4/modules/sandbox.lua")
   include("ulx4/modules/mutes.lua")
+  include("ulx4/modules/rslots.lua")
 else
   include("ulx/cl_init.lua")
   include("ulx4/modules/builtin_cmds.lua")

@@ -59,9 +59,11 @@ API.hooks = {
 
 local function callHook(name, ...)
 	if hook and hook.Run then
-		pcall(hook.Run, name, ...)
+		local ok, err = pcall(hook.Run, name, ...)
+		if not ok then ErrorNoHalt("[ULX4] hook " .. tostring(name) .. " error: " .. tostring(err) .. "\n") end
 	elseif hook and hook.Call then
-		pcall(hook.Call, name, nil, ...)
+		local ok, err = pcall(hook.Call, name, nil, ...)
+		if not ok then ErrorNoHalt("[ULX4] hook " .. tostring(name) .. " error: " .. tostring(err) .. "\n") end
 	end
 end
 
@@ -622,7 +624,8 @@ local function syncUserToPlayer(record, ply)
 	if not SERVER or not IsValid(ply) then return end
 	UCL.Authed[ply:UniqueID()] = record
 	if ply.SetUserGroup then
-		pcall(function() ply:SetUserGroup(record.Group or UCL.ACCESS_ALL) end)
+		local ok, err = pcall(function() ply:SetUserGroup(record.Group or UCL.ACCESS_ALL) end)
+		if not ok then ErrorNoHalt("[ULX4] SetUserGroup error: " .. tostring(err) .. "\n") end
 	end
 end
 
@@ -779,7 +782,10 @@ function Ucl.removeUser(id)
 		if UCL.Authed[session] == removed or not UCL.Authed[session] then
 			UCL.Authed[session] = UCL.NewGuest()
 		end
-		if online.SetUserGroup then pcall(function() online:SetUserGroup(UCL.ACCESS_ALL) end) end
+		if online.SetUserGroup then
+			local ok, err = pcall(function() online:SetUserGroup(UCL.ACCESS_ALL) end)
+			if not ok then ErrorNoHalt("[ULX4] SetUserGroup error: " .. tostring(err) .. "\n") end
+		end
 	end
 	if SERVER and UCL.SaveUsers then UCL.SaveUsers() end
 	callHook(API.hooks.UserRemoved, key, removed)
@@ -864,8 +870,12 @@ function Ucl.syncLoadedAccesses()
 	for _, group in pairs(UCL.Groups or {}) do
 		for access in pairs(group.Allows or {}) do
 			if type(access) == "string" and access ~= "" and not UCL.AccessStrings[access] then
-				local ok = pcall(UCL.RegisterAccess, access, nil, "Loaded from groups.txt", "Other")
-				if ok then count = count + 1 end
+				local ok, err = pcall(UCL.RegisterAccess, access, nil, "Loaded from groups.txt", "Other")
+				if ok then
+					count = count + 1
+				else
+					ErrorNoHalt("[ULX4] RegisterAccess error for " .. tostring(access) .. ": " .. tostring(err) .. "\n")
+				end
 			end
 		end
 	end

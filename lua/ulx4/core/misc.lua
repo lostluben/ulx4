@@ -117,7 +117,8 @@ local function openURLCommand(commandName, sayName, url, help)
 		end
 		local escaped = url:gsub("\\", "\\\\"):gsub('"', '\\"')
 		if calling_ply.SendLua then
-			pcall(function() calling_ply:SendLua('gui.OpenURL("' .. escaped .. '")') end)
+			local ok, err = pcall(function() calling_ply:SendLua('gui.OpenURL("' .. escaped .. '")') end)
+			if not ok then ErrorNoHalt("[ULX4] SendLua error: " .. tostring(err) .. "\n") end
 		end
 	end, sayName, true, true)
 	cmd:defaultAccess(API.access.ALL)

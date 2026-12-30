@@ -21,7 +21,8 @@ function Util.execFile(path)
 		if RunConsoleCommand then RunConsoleCommand("exec", path) end
 	else
 		if game and game.ConsoleCommand then
-			pcall(game.ConsoleCommand, "exec " .. path .. "\n")
+			local ok, err = pcall(game.ConsoleCommand, "exec " .. path .. "\n")
+			if not ok then ErrorNoHalt("[ULX4] execFile error: " .. tostring(err) .. "\n") end
 		elseif RunConsoleCommand then
 			RunConsoleCommand("exec", path)
 		end
@@ -274,6 +275,7 @@ if SERVER then
 		local allowed = true
 		if data.access and data.access ~= "" then
 			local ok, has = pcall(function() return ulx.UCL.Query(ply, data.access) end)
+			if not ok then ErrorNoHalt("[ULX4] cvar access check error: " .. tostring(has) .. "\n") end
 			allowed = ok and has == true
 		end
 		if IsValid(ply) and not allowed then

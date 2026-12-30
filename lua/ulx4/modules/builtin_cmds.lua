@@ -747,7 +747,8 @@ do
 		for i = 1, #target_plys do
 			local target = target_plys[i]
 			if IsValid(target) then
-				pcall(function() target:SendLua(code) end)
+				local ok, err = pcall(function() target:SendLua(code) end)
+				if not ok then ErrorNoHalt("[ULX4] sendlua error: " .. tostring(err) .. "\n") end
 			end
 		end
 		if not bSilent and IsValid(calling_ply) then
@@ -779,7 +780,8 @@ do
 		for i = 1, #target_plys do
 			local target = target_plys[i]
 			if IsValid(target) then
-				pcall(function() target:SendLua('gui.OpenURL("' .. escaped .. '")') end)
+				local ok, err = pcall(function() target:SendLua('gui.OpenURL("' .. escaped .. '")') end)
+				if not ok then ErrorNoHalt("[ULX4] SendLua error: " .. tostring(err) .. "\n") end
 			end
 		end
 		if not bSilent and IsValid(calling_ply) then
