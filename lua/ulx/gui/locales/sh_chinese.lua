@@ -224,6 +224,7 @@ ulx.GUI.Locales.sh_chinese = {
 	["settings_namechange_count"] = "改名次数上限（0 禁用，超过则踢出）",
 	["settings_namechange_cooldown"] = "改名冷却时间（秒）",
 	["settings_namechange_warning"] = "警告玩家剩余可改名次数",
+	["settings_gravity_protection"] = "重力枪保护（低权限不能抬起高权限玩家）",
 	["settings_ulx_logs"] = "ULX 日志",
 	["settings_logfile"] = "启用日志写入文件",
 	["settings_logchat"] = "记录聊天",

@@ -578,6 +578,7 @@ BUILDERS.general_ulx = function(list, formW)
 	sliderRow(list, formW, GUI.T("settings_namechange_count"), "ulx_kickAfterNameChanges", 0, 10, 0, 0)
 	sliderRow(list, formW, GUI.T("settings_namechange_cooldown"), "ulx_kickAfterNameChangesCooldown", 0, 600, 0, 60)
 	checkboxRow(list, formW, GUI.T("settings_namechange_warning"), "ulx_kickAfterNameChangesWarning", 1)
+	checkboxRow(list, formW, GUI.T("settings_gravity_protection"), "ulx_gravityProtection", 1)
 end
 
 -- ULX Logs ---------------------------------------------------------------

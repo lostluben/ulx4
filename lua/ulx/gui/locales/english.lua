@@ -225,6 +225,7 @@ ulx.GUI.Locales.english = {
 	["settings_namechange_count"] = "Name changes until kicked (0 disables)",
 	["settings_namechange_cooldown"] = "Name change cooldown (seconds)",
 	["settings_namechange_warning"] = "Warn players how many name changes remain",
+	["settings_gravity_protection"] = "Gravity gun protection (low ranks cannot pick up high ranks)",
 	["settings_ulx_logs"] = "ULX Logs",
 	["settings_logfile"] = "Enable logging to files",
 	["settings_logchat"] = "Log chat",

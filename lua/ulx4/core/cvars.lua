@@ -52,6 +52,7 @@ registerCvar("welcomemessage", "", "<text> - Printed to each player after they s
 registerCvar("kickAfterNameChanges", "0", "<count> - Maximum name changes allowed inside the cooldown window; 0 disables the limit.", ADMIN)
 registerCvar("kickAfterNameChangesCooldown", "60", "<seconds> - Length of the rolling name-change window.", ADMIN)
 registerCvar("kickAfterNameChangesWarning", "1", "1 to warn players before they run out of name changes, 0 to stay silent.", ADMIN)
+registerCvar("gravityProtection", "1", "Prevent lower-ranked players from carrying higher-ranked players with the physgun or gravity gun.", ADMIN)
 
 registerCvar("showMotd", "2", "0 = hidden, 1 = local HTML, 2 = info popup, 3 = web URL.", ADMIN)
 registerCvar("motdfile", "ulx_motd.txt", "HTML file path relative to garrysmod/ used in mode 1.", ADMIN)
@@ -342,9 +343,17 @@ hook.Add("PhysgunPickup", "ULX4_CorePhysgunPlayer", function(ply, ent)
 		end
 		local ok, allowed = pcall(UCL.Query, ply, "ulx physgunplayer")
 		if ok and allowed and allowPickup then
+			if cvarBool("ulx_gravityProtection", true) and not UCL.CanTarget(ply, ent) then return false end
 			if ent.SetMoveType then ent:SetMoveType(MOVETYPE_NONE) end
 			return true
 		end
+	end
+end, HOOK_HIGH or 4)
+
+hook.Add("GravGunPickupAllowed", "ULX4_CoreGravGunPlayer", function(ply, ent)
+	if not IsValid(ply) or not IsValid(ent) then return end
+	if ent:IsPlayer() and ent ~= ply and cvarBool("ulx_gravityProtection", true) then
+		if not UCL.CanTarget(ply, ent) then return false end
 	end
 end, HOOK_HIGH or 4)
 
