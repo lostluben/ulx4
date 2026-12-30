@@ -1143,10 +1143,11 @@ function CommandMeta:help(helpStr)
 end
 
 function CommandMeta:setCategory(category)
-	local displayCategory = (API.cn and API.cn.category) and API.cn.category(category) or category
-	self.category = displayCategory
-	Commands.byCategory[displayCategory] = Commands.byCategory[displayCategory] or {}
-	table.insert(Commands.byCategory[displayCategory], self)
+	local rawCategory = category or "unknown"
+	self.category = rawCategory
+	self.rawCategory = rawCategory
+	Commands.byCategory[rawCategory] = Commands.byCategory[rawCategory] or {}
+	table.insert(Commands.byCategory[rawCategory], self)
 	return self
 end
 
@@ -1204,11 +1205,10 @@ end
 
 function Commands.new(category, commandName, callback, sayCmd, hideSay, noSpace, unsafe)
 	local rawCategory = category or "unknown"
-	local displayCategory = (API.cn and API.cn.category) and API.cn.category(rawCategory) or rawCategory
 	local aliases = normalizeSayAliases(sayCmd)
 	local cmdObj = setmetatable({
 		cmd = commandName,
-		category = displayCategory,
+		category = rawCategory,
 		rawCategory = rawCategory,
 		callback = callback,
 		args = { { type = ARG.CallingPlayerArg } },
@@ -1253,8 +1253,8 @@ function Commands.new(category, commandName, callback, sayCmd, hideSay, noSpace,
 		end
 	end
 
-	Commands.byCategory[displayCategory] = Commands.byCategory[displayCategory] or {}
-	Commands.byCategory[displayCategory][#Commands.byCategory[displayCategory] + 1] = cmdObj
+	Commands.byCategory[rawCategory] = Commands.byCategory[rawCategory] or {}
+	Commands.byCategory[rawCategory][#Commands.byCategory[rawCategory] + 1] = cmdObj
 	return cmdObj
 end
 

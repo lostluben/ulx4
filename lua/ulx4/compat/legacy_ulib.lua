@@ -1100,7 +1100,6 @@ function ulx.convar(command, value, help, access)
 end
 
 function ulx.addToHelpManually(category, cmd, helpStr, access_tag)
-	if ulx4.cn and ulx4.cn.category then category = ulx4.cn.category(category) end
 	local bucket = ulx.cmdsByCategory[category]
 	if not bucket then
 		bucket = {}

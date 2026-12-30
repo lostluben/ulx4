@@ -534,7 +534,14 @@ end
 
 function CN.accessCategory(cat)
 	if not cat or cat == "" then return "其他" end
-	return CN.accessCategories[cat] or cat
+	local mapped = CN.accessCategories[cat]
+	if mapped then return mapped end
+	if type(cat) == "string" then
+		local sub = cat:match("^Cmds %- (.+)$")
+		if sub then return "Cmds - " .. CN.category(sub) end
+		if cat == "_Uncategorized Cmds" then return "Cmds - 未分类" end
+	end
+	return cat
 end
 
 function CN.accessName(access)
