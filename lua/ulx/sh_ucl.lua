@@ -130,7 +130,8 @@ end
 -------------------------------------------------------------------------------
 
 function UCL.GetUniqueID(ply)
-	return ply:UniqueID()
+	local uid = ply:UniqueID()
+	return uid and tostring(uid) or ""
 end
 
 function UCL.GetUserGroup(ply)

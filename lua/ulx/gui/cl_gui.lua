@@ -1611,6 +1611,16 @@ net.Receive(GUI.NET, function()
 	end
 end)
 
+if hook and hook.Add then
+	hook.Add("UCLChanged", "ULX4_GUI_InvalidateCommands", function()
+		GUI.Commands = nil
+		GUI.CommandsLoading = false
+		if IsValid(GUI.Frame) and GUI.ActiveTab == "cmds" and GUI.RequestCommands then
+			GUI.RequestCommands()
+		end
+	end)
+end
+
 -- XGUI console command (matches ULX3 XGUI: xgui show/hide/toggle)
 concommand.Add("xgui", function(ply, cmd, args)
 	local action = type(args) == "table" and string.lower(tostring(args[1] or "")) or ""

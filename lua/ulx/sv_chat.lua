@@ -24,7 +24,7 @@ UCL.RegisterAccess(ASAY_ACCESS, nil, "Send a message to admins (asay / report)",
 UCL.GroupAllow(UCL.ACCESS_ALL, ASAY_ACCESS)
 
 local function ensureAuthed(ply)
-	local session = ply:UniqueID()
+	local session = UCL.GetUniqueID(ply)
 	if not UCL.Authed[session] then
 		UCL.Authed[session] = UCL.NewGuest()
 	end

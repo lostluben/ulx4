@@ -581,7 +581,7 @@ local function getUserRecord(id)
 
 	local ply = getPlyByID(id)
 	if ply then
-		local session = UCL.Authed[ply:UniqueID()]
+		local session = UCL.Authed[UCL.GetUniqueID(ply)]
 		if session then return session, nil, ply end
 	end
 
@@ -598,14 +598,14 @@ local function ensureUserRecord(id)
 		newKey = string.upper(newKey)
 		local existing = UCL.Users[newKey]
 		if existing then
-			UCL.Authed[ply:UniqueID()] = existing
+			UCL.Authed[UCL.GetUniqueID(ply)] = existing
 			return existing, newKey, ply
 		end
 		local created = UCL.NewUser(newKey, record.Group or UCL.ACCESS_ALL, ply:Nick())
 		created.Allows = record.Allows or {}
 		created.Denies = record.Denies or {}
 		UCL.Users[newKey] = created
-		UCL.Authed[ply:UniqueID()] = created
+		UCL.Authed[UCL.GetUniqueID(ply)] = created
 		return created, newKey, ply
 	end
 	if not record and ply then
@@ -614,7 +614,7 @@ local function ensureUserRecord(id)
 		newKey = string.upper(newKey)
 		local created = UCL.NewUser(newKey, UCL.ACCESS_ALL, ply:Nick())
 		UCL.Users[newKey] = created
-		UCL.Authed[ply:UniqueID()] = created
+		UCL.Authed[UCL.GetUniqueID(ply)] = created
 		return created, newKey, ply
 	end
 	return nil, nil, ply
@@ -622,7 +622,7 @@ end
 
 local function syncUserToPlayer(record, ply)
 	if not SERVER or not IsValid(ply) then return end
-	UCL.Authed[ply:UniqueID()] = record
+	UCL.Authed[UCL.GetUniqueID(ply)] = record
 	if ply.SetUserGroup then
 		local ok, err = pcall(function() ply:SetUserGroup(record.Group or UCL.ACCESS_ALL) end)
 		if not ok then ErrorNoHalt("[ULX4] SetUserGroup error: " .. tostring(err) .. "\n") end
@@ -778,7 +778,7 @@ function Ucl.removeUser(id)
 	end
 	local online = getPlyByID(id)
 	if online and SERVER then
-		local session = online:UniqueID()
+		local session = UCL.GetUniqueID(online)
 		if UCL.Authed[session] == removed or not UCL.Authed[session] then
 			UCL.Authed[session] = UCL.NewGuest()
 		end

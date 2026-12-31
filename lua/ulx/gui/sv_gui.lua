@@ -25,7 +25,7 @@ local suppressUCLBroadcast = false
 util.AddNetworkString(NET)
 
 local function ensureAuthed(ply)
-	local uid = ply:UniqueID()
+	local uid = UCL.GetUniqueID(ply)
 	if uid and not UCL.Authed[uid] then
 		UCL.Probe(ply)
 	end
@@ -1124,7 +1124,7 @@ local function applyAction(ply, action, data)
 			UCL.SaveUsers()
 
 			if target then
-				UCL.Authed[target:UniqueID()] = user
+				UCL.Authed[UCL.GetUniqueID(target)] = user
 				if target.SetUserGroup then
 					local ok, err = pcall(function() target:SetUserGroup(groupName) end)
 					if not ok then ErrorNoHalt("[ULX4] SetUserGroup error: " .. tostring(err) .. "\n") end
@@ -1173,7 +1173,7 @@ local function applyAction(ply, action, data)
 			UCL.SaveUsers()
 
 			if target then
-				UCL.Authed[target:UniqueID()] = user
+				UCL.Authed[UCL.GetUniqueID(target)] = user
 				if target.SetUserGroup then
 					local ok, err = pcall(function() target:SetUserGroup(groupName) end)
 					if not ok then ErrorNoHalt("[ULX4] SetUserGroup error: " .. tostring(err) .. "\n") end
@@ -1206,7 +1206,7 @@ local function applyAction(ply, action, data)
 				end
 			end
 			if target then
-				UCL.Authed[target:UniqueID()] = UCL.NewGuest()
+				UCL.Authed[UCL.GetUniqueID(target)] = UCL.NewGuest()
 				if target.SetUserGroup then
 					local ok, err = pcall(function() target:SetUserGroup(UCL.ACCESS_ALL) end)
 					if not ok then ErrorNoHalt("[ULX4] SetUserGroup error: " .. tostring(err) .. "\n") end

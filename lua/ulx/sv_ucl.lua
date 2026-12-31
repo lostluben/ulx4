@@ -624,15 +624,22 @@ function UCL.Probe(ply)
 	if not uid then return end
 	uid = tostring(uid)
 
-	local candidates = { uid }
+	local candidates = { uid, string.upper(uid) }
 	local ip = splitPort(ply:IPAddress())
 	if ip ~= "" then
 		candidates[#candidates + 1] = ip
+		candidates[#candidates + 1] = string.upper(ip)
 	end
 	local steamID = ply:SteamID()
 	if steamID and steamID ~= "" then
 		candidates[#candidates + 1] = steamID
 		candidates[#candidates + 1] = string.upper(steamID)
+	end
+	local ok64, steamID64 = pcall(function() return ply:SteamID64() end)
+	if ok64 and steamID64 and steamID64 ~= "" then
+		steamID64 = tostring(steamID64)
+		candidates[#candidates + 1] = steamID64
+		candidates[#candidates + 1] = string.upper(steamID64)
 	end
 
 	local matchedUser
@@ -641,6 +648,16 @@ function UCL.Probe(ply)
 		if user then
 			matchedUser = user
 			break
+		end
+	end
+	if not matchedUser then
+		local wanted = {}
+		for i = 1, #candidates do wanted[string.upper(candidates[i])] = true end
+		for key, user in pairs(UCL.Users) do
+			if wanted[string.upper(tostring(key))] then
+				matchedUser = user
+				break
+			end
 		end
 	end
 
@@ -655,17 +672,68 @@ function UCL.Probe(ply)
 
 		local group = matchedUser.Group or UCL.ACCESS_ALL
 		if ply.SetUserGroup then
-			pcall(function() ply:SetUserGroup(group) end)
+			pcall(function() ply:SetUserGroup(group, true) end)
 		end
 	else
-		UCL.Authed[uid] = UCL.NewGuest()
+		local guest = UCL.NewGuest()
+		if ply.tmp_group then
+			guest.Group = ply.tmp_group
+			ply.tmp_group = nil
+		end
+		UCL.Authed[uid] = guest
 		if ply.SetUserGroup then
-			pcall(function() ply:SetUserGroup(UCL.ACCESS_ALL) end)
+			pcall(function() ply:SetUserGroup(guest.Group, true) end)
+		end
+	end
+
+	if hook and hook.Run then
+		pcall(hook.Run, "UCLChanged")
+		pcall(hook.Run, "UCLAuthed", ply)
+	end
+end
+
+local meta = FindMetaTable("Player")
+if meta then
+	local oldSetUserGroup = meta.SetUserGroup
+	function meta:SetUserGroup(group, dontCall)
+		if type(group) == "string" and group ~= "" and not UCL.Groups[group] and UCL.AddGroup then
+			UCL.AddGroup(group)
+		end
+
+		local oldGroup = self:GetUserGroup()
+		if oldSetUserGroup then oldSetUserGroup(self, group) end
+
+		local uid = tostring(self:UniqueID())
+		local info = UCL.Authed[uid]
+		if info then
+			info.Group = group
+		else
+			self.tmp_group = group
+		end
+
+		if not dontCall and self:GetUserGroup() ~= oldGroup then
+			if hook and hook.Run then
+				hook.Run("UCLChanged")
+				hook.Run("UCLAuthed", self)
+			end
 		end
 	end
 end
 
+local playerAuth
+if hook and hook.GetTable then
+	local hookTable = hook.GetTable()
+	local spawnHooks = hookTable.PlayerInitialSpawn
+	if spawnHooks and spawnHooks.PlayerAuthSpawn then
+		playerAuth = spawnHooks.PlayerAuthSpawn
+		hook.Remove("PlayerInitialSpawn", "PlayerAuthSpawn")
+	end
+end
+
 hook.Add("PlayerAuthed", "ULX4_UCLProbe", function(ply)
+	local uid = tostring(ply:UniqueID())
+	UCL.Authed[uid] = nil
+	if playerAuth then pcall(playerAuth, ply) end
 	UCL.Probe(ply)
 end, HOOK_MONITOR_HIGH)
 
