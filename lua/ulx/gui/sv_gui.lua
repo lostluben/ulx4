@@ -1378,6 +1378,10 @@ net.Receive(NET, function(_, ply)
 			rep._changingPly = ply
 			if RunConsoleCommand then RunConsoleCommand(rep.svName, value) end
 		end
+		if API and API.settings and API.settings.writeConfigValue then
+			local okCfg, cfgErr = pcall(API.settings.writeConfigValue, rep.svName, value)
+			if not okCfg then ErrorNoHalt("[ULX4] 写入 config.txt 失败：" .. tostring(cfgErr) .. "\n") end
+		end
 		return
 	end
 

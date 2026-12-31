@@ -1253,6 +1253,71 @@ local function applyConfigText(raw)
 	end
 end
 
+local function formatConfigValue(value)
+	value = tostring(value or "")
+	if value == "" then return '""' end
+	if value:find("[%s;\"]") then
+		return '"' .. value .. '"'
+	end
+	return value
+end
+
+local function splitConfigValue(rest)
+	if rest:sub(1, 1) == '"' then
+		local closeAt = rest:find('"', 2, true)
+		if not closeAt then return nil, nil end
+		return rest:sub(1, closeAt), rest:sub(closeAt + 1)
+	end
+	return rest:match("^([^%s;]+)(.*)$")
+end
+
+-- Persist a cvar changed from the GUI back into data/ulx/config.txt so the
+-- legacy config loader does not revert it on the next map load.
+function Settings.writeConfigValue(svName, value)
+	svName = string.lower(tostring(svName or ""))
+	if svName:sub(1, 4) ~= "ulx_" then return false end
+	local name = svName:sub(5)
+	local entry = ulx.cvars and ulx.cvars[name] or nil
+	if not entry then return false end
+	local displayName = tostring(entry.original or name)
+	local configKey = string.lower(displayName)
+
+	local lines = {}
+	if Files.exists("ulx/config.txt") then
+		for line in (Files.read("ulx/config.txt") .. "\n"):gmatch("(.-)\r?\n") do
+			lines[#lines + 1] = line
+		end
+		if #lines > 0 and lines[#lines] == "" then lines[#lines] = nil end
+	end
+
+	local formatted = formatConfigValue(value)
+	local found, changed = false, false
+	for i = 1, #lines do
+		local line = lines[i]
+		local prefix, key, sep, rest = line:match("^(%s*[Uu][Ll][Xx]%s+)([^%s;]+)(%s+)(.-)$")
+		if prefix and (string.lower(key) == name or string.lower(key) == configKey) then
+			local _, tail = splitConfigValue(rest)
+			if tail ~= nil then
+				local newLine = prefix .. key .. sep .. formatted .. tail
+				if newLine ~= line then
+					lines[i] = newLine
+					changed = true
+				end
+				found = true
+			end
+		end
+	end
+
+	if not found then
+		lines[#lines + 1] = "ulx " .. displayName .. " " .. formatted
+		changed = true
+	end
+
+	if not changed then return true end
+	Files.write("ulx/config.txt", table.concat(lines, "\n") .. "\n")
+	return true
+end
+
 local function loadConfigs()
 	if Files.exists("ulx/config.txt") then
 		applyConfigText(Files.read("ulx/config.txt"))
