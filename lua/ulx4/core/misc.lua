@@ -340,7 +340,11 @@ local function readTempFile(id)
 	local raw = file.Read(tempPath(id), "DATA") or file.Read(tempPath(id))
 	if not raw or raw == "" then return nil end
 	local parts = splitPipes(raw)
-	return tonumber(parts[1]), parts[2], parts[3]
+	local returnGroup = parts[2]
+	local tempGroup = parts[3]
+	if returnGroup == "" then returnGroup = nil end
+	if tempGroup == "" then tempGroup = nil end
+	return tonumber(parts[1]), returnGroup, tempGroup
 end
 
 local function clearTempFile(id)
@@ -391,6 +395,9 @@ function ulx.ExpireGroupChange(pl, group, tempgroup)
 	end
 
 	local targetGroup = storedReturn or group
+	if type(targetGroup) ~= "string" or targetGroup == "" or not UCL.Groups[targetGroup] then
+		targetGroup = UCL.ACCESS_ALL
+	end
 	local expectedTemp = tempgroup or storedTemp
 	if expectedTemp and expectedTemp ~= "" and expectedTemp ~= UCL.ACCESS_ALL and UCL.GetUserGroup(pl) ~= expectedTemp then
 		-- The player was moved by an admin while timed; keep the manual group.
@@ -612,7 +619,11 @@ do
 				if online then
 					ulx.ExpireGroupChange(online, rgroup or return_group_name, tgroup or group_name)
 				else
-					Ucl.addUser(target_id, nil, nil, rgroup or return_group_name)
+					local targetGroup = rgroup or return_group_name
+					if type(targetGroup) ~= "string" or targetGroup == "" or not UCL.Groups[targetGroup] then
+						targetGroup = UCL.ACCESS_ALL
+					end
+					Ucl.addUser(target_id, nil, nil, targetGroup)
 					clearTempFile(id64)
 				end
 			end
